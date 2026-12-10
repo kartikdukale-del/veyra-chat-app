@@ -46,7 +46,7 @@ class _CreateScreenState extends State<CreateScreen> {
       if (!mounted) return;
       final message = e.response?.data['detail'] ?? "Signup failed";
       ScaffoldMessenger.of(
-        context,
+        context,  
       ).showSnackBar(SnackBar(content: Text(message.toString())));
     } finally {
       if(mounted) {
