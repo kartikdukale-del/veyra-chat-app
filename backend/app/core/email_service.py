@@ -2,10 +2,11 @@ import os
 import re
 import smtplib
 import ssl
+import logging
 from email.message import EmailMessage
 
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-
+logger = logging.getLogger(__name__)
 
 class EmailDeliveryError(Exception):
     """Raised when an email fails to send via Brevo SMTP."""
@@ -146,10 +147,13 @@ def send_otp_email(to_email: str, otp: str, purpose: str) -> None:
             server.login(cfg["login"], cfg["password"])
             server.send_message(msg)
     except smtplib.SMTPAuthenticationError as exc:
+        logger.exception("Brevo SMTP authentication failed")
         raise EmailDeliveryError(
             "Email service authentication failed. Please try again later."
         ) from exc
+
     except (smtplib.SMTPException, OSError) as exc:
+        logger.exception("Brevo SMTP email delivery failed")
         raise EmailDeliveryError(
             "Unable to deliver verification email. Please try again later."
         ) from exc
