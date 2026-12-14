@@ -1,9 +1,7 @@
-
 import 'package:app/const/custom_color.dart';
 import 'package:app/const/custom_fontweight.dart';
-
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 class CustomInput extends StatelessWidget {
   final String? text;
@@ -17,10 +15,13 @@ class CustomInput extends StatelessWidget {
   final VoidCallback? onTap;
   final BorderSide? borderSide;
   final String? Function(String?)? validator;
-  final TextEditingController ? controller;
+  final TextEditingController? controller;
   final bool obscureText;
   final bool autofocus;
-  final ValueChanged<String>?onChanged;
+  final ValueChanged<String>? onChanged;
+  final TextInputType? keyboardType;
+  final List<TextInputFormatter>? inputFormatters;
+  final int? maxLength;
 
   const CustomInput({
     super.key,
@@ -39,6 +40,9 @@ class CustomInput extends StatelessWidget {
     this.onTap,
     this.validator,
     this.onChanged,
+    this.keyboardType,
+    this.inputFormatters,
+    this.maxLength,
   });
 
   @override
@@ -47,36 +51,42 @@ class CustomInput extends StatelessWidget {
       height: height,
       width: width,
       child: TextFormField(
-        controller:controller,
-        
+        controller: controller,
         autofocus: autofocus,
         onChanged: onChanged,
         validator: validator,
-        obscureText:obscureText,
+        obscureText: obscureText,
+        keyboardType: keyboardType,
+        inputFormatters: inputFormatters,
+        maxLength: maxLength,
         decoration: InputDecoration(
           isDense: true,
-          prefixIcon: prefixicon != null ?Icon(prefixicon,color:prefixIconColor?? AppColor.grey,):null,
+          counterText: maxLength != null ? '' : null,
+          prefixIcon: prefixicon != null
+              ? Icon(prefixicon, color: prefixIconColor ?? AppColor.grey)
+              : null,
           hintText: hintText ?? "you@example.com",
-          
-          hintStyle:  TextStyle(fontSize: fontsize??13,color: AppColor.grey,fontWeight: AppFontWeight.bold),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+          hintStyle: TextStyle(
+            fontSize: fontsize ?? 13,
+            color: AppColor.grey,
+            fontWeight: AppFontWeight.bold,
+          ),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
           errorBorder: OutlineInputBorder(
-             borderRadius: BorderRadius.circular(12),
-         
-
+            borderRadius: BorderRadius.circular(12),
           ),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-           
           ),
-          enabledBorder: OutlineInputBorder(  
+          enabledBorder: OutlineInputBorder(
             borderSide: BorderSide(color: AppColor.bordercolor),
             borderRadius: BorderRadius.circular(12),
           ),
           focusedBorder: OutlineInputBorder(
             borderSide: BorderSide(color: AppColor.blue),
             borderRadius: BorderRadius.circular(12),
-          )
+          ),
         ),
       ),
     );

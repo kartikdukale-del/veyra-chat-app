@@ -20,3 +20,19 @@ class UserResponse(BaseModel):
     full_name: str
     email: EmailStr
     about: str | None = "Available"
+    is_verified: bool = True
+
+
+class EmailRequest(BaseModel):
+    email: EmailStr
+
+
+class OtpVerifyRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    reset_token: str = Field(min_length=16, max_length=255)
+    new_password: str = Field(min_length=6, max_length=72)

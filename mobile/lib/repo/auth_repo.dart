@@ -44,7 +44,10 @@ class AuthRepo {
           onError: (error, handler) async {
             final path = error.requestOptions.path;
             final isAuthEndpoint =
-                path.contains('/users/login') || path.contains('/users/signup');
+                path.contains('/users/login') ||
+                path.contains('/users/signup') ||
+                path.contains('/users/register/') ||
+                path.contains('/users/forgot-password/');
             if (error.response?.statusCode == 401 && !isAuthEndpoint) {
               await storage.delete(key: "access_token");
               _cachedUser = null;
@@ -88,11 +91,125 @@ class AuthRepo {
     required String email,
     required String password,
   }) async {
+    return requestRegistrationOtp(
+      fullName: fullName,
+      email: email,
+      password: password,
+    );
+  }
+
+  Future<Map<String, dynamic>> requestRegistrationOtp({
+    required String fullName,
+    required String email,
+    required String password,
+  }) async {
     final response = await dio.post(
-      "/users/signup",
-      data: {"full_name": fullName, "email": email, "password": password},
+      "/users/register/request-otp",
+      data: {
+        "full_name": fullName,
+        "email": email,
+        "password": password,
+      },
     );
     return Map<String, dynamic>.from(response.data);
+  }
+
+  Future<Map<String, dynamic>> verifyRegistrationOtp({
+    required String email,
+    required String otp,
+  }) async {
+    final response = await dio.post(
+      "/users/register/verify-otp",
+      data: {"email": email, "otp": otp},
+    );
+    final data = Map<String, dynamic>.from(response.data);
+    final token = data['access_token'];
+    if (token != null && token.toString().isNotEmpty) {
+      await storage.write(key: 'access_token', value: token.toString());
+    }
+    _cachedUser = null;
+    return data;
+  }
+
+  Future<Map<String, dynamic>> resendRegistrationOtp({
+    required String email,
+  }) async {
+    final response = await dio.post(
+      "/users/register/resend-otp",
+      data: {"email": email},
+    );
+    return Map<String, dynamic>.from(response.data);
+  }
+
+  Future<Map<String, dynamic>> requestForgotPasswordOtp({
+    required String email,
+  }) async {
+    final response = await dio.post(
+      "/users/forgot-password/request-otp",
+      data: {"email": email},
+    );
+    return Map<String, dynamic>.from(response.data);
+  }
+
+  Future<Map<String, dynamic>> verifyForgotPasswordOtp({
+    required String email,
+    required String otp,
+  }) async {
+    final response = await dio.post(
+      "/users/forgot-password/verify-otp",
+      data: {"email": email, "otp": otp},
+    );
+    return Map<String, dynamic>.from(response.data);
+  }
+
+  Future<Map<String, dynamic>> resendForgotPasswordOtp({
+    required String email,
+  }) async {
+    final response = await dio.post(
+      "/users/forgot-password/resend-otp",
+      data: {"email": email},
+    );
+    return Map<String, dynamic>.from(response.data);
+  }
+
+  Future<Map<String, dynamic>> resetPassword({
+    required String email,
+    required String resetToken,
+    required String newPassword,
+  }) async {
+    final response = await dio.post(
+      "/users/forgot-password/reset",
+      data: {
+        "email": email,
+        "reset_token": resetToken,
+        "new_password": newPassword,
+      },
+    );
+    return Map<String, dynamic>.from(response.data);
+  }
+
+  String extractErrorMessage(
+    DioException error, {
+    String fallback = "Something went wrong. Please try again.",
+  }) {
+    final data = error.response?.data;
+    if (data is Map) {
+      final detail = data['detail'];
+      if (detail is String && detail.isNotEmpty) {
+        return detail;
+      }
+      if (detail is List && detail.isNotEmpty) {
+        final first = detail.first;
+        if (first is Map && first['msg'] != null) {
+          return first['msg'].toString();
+        }
+      }
+    }
+    if (error.type == DioExceptionType.connectionTimeout ||
+        error.type == DioExceptionType.receiveTimeout) {
+      return "Server connection timed out. Please try again.";
+    }
+    return fallback;
   }
 
   Future<UserModel> getCurrent({bool forceRefresh = false}) async {
@@ -161,7 +278,7 @@ class AuthRepo {
       "/conversations/$conversationId/messages",
       data: {
         "content": content,
-        if (clientMsgId != null) "client_msg_id": clientMsgId,
+        "client_msg_id": ?clientMsgId,
       },
     );
     return Map<String, dynamic>.from(response.data);

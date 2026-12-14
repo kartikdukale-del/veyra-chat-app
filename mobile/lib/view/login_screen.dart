@@ -5,6 +5,7 @@ import 'package:app/const/custom_string.dart';
 import 'package:app/repo/auth_repo.dart';
 import 'package:app/utiles/routing_bottomNavigation.dart';
 import 'package:app/view/create_screen.dart';
+import 'package:app/view/forgot_password_screen.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
@@ -77,10 +78,12 @@ class _LoginScreenState extends State<LoginScreen> {
                       prefixicon: Icons.mail_outline_rounded,
                       obscureText: false,
                       validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
+                        final trimmed = value?.trim() ?? '';
+                        if (trimmed.isEmpty) {
                           return "Email is Required";
                         }
-                        if (!value.contains("@") || !value.contains(".")) {
+                        if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                            .hasMatch(trimmed)) {
                           return "Enter a Valid Email";
                         }
                         return null;
@@ -107,18 +110,32 @@ class _LoginScreenState extends State<LoginScreen> {
                         if (value.length < 6) {
                           return "Password must be atleast 6 characters";
                         }
+                        if (value.length > 72) {
+                          return "Password must not exceed 72 characters";
+                        }
                         return null;
                       },
                     ),
                     SizedBox(height: 15),
                     Align(
                       alignment: AlignmentGeometry.centerRight,
-                      child: Text(
-                        AppString.forgot,
-                        style: TextStyle(
-                          color: AppColor.blue,
-                          fontSize: 13,
-                          fontWeight: AppFontWeight.w600,
+                      child: GestureDetector(
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) =>
+                                  const ForgotPasswordScreen(),
+                            ),
+                          );
+                        },
+                        child: Text(
+                          AppString.forgot,
+                          style: TextStyle(
+                            color: AppColor.blue,
+                            fontSize: 13,
+                            fontWeight: AppFontWeight.w600,
+                          ),
                         ),
                       ),
                     ),
@@ -127,6 +144,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       onPressed: isLoading
                           ? null
                           : () async {
+                              if (isLoading) return;
                               if (!_formKey.currentState!.validate()) {
                                 return;
                               }
@@ -151,14 +169,10 @@ class _LoginScreenState extends State<LoginScreen> {
                                 );
                               } on DioException catch (e) {
                                 if (!context.mounted) return;
-                                final detail = e.response?.data is Map
-                                    ? e.response?.data['detail']
-                                    : null;
-                                final message = detail?.toString() ??
-                                    (e.type == DioExceptionType.connectionTimeout ||
-                                     e.type == DioExceptionType.receiveTimeout
-                                        ? "Server connection timed out. Server waking up, please try again."
-                                        : (e.message ?? "Login failed"));
+                                final message = authrepo.extractErrorMessage(
+                                  e,
+                                  fallback: "Login failed",
+                                );
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(content: Text(message)),
                                 );

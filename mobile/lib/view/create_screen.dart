@@ -4,6 +4,7 @@ import 'package:app/const/custom_input.dart';
 import 'package:app/const/custom_string.dart';
 import 'package:app/repo/auth_repo.dart';
 import 'package:app/view/login_screen.dart';
+import 'package:app/view/otp_verification_screen.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
@@ -22,6 +23,7 @@ class _CreateScreenState extends State<CreateScreen> {
   bool isLoading = false;
   
   Future<void> signup() async {
+    if (isLoading) return;
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -29,25 +31,43 @@ class _CreateScreenState extends State<CreateScreen> {
       isLoading = true;
     });
     try {
-      final response = await authRepo.signup(
+      final email = emailController.text.trim();
+      final response = await authRepo.requestRegistrationOtp(
         fullName: nameController.text.trim(),
-        email: emailController.text.trim(),
+        email: email,
         password: passwordController.text,
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            response['message']?.toString() ??
+                "Verification code sent to your email",
+          ),
+        ),
+      );
+      Navigator.push(
         context,
-      ).showSnackBar(SnackBar(content: Text("Account created successfully")));
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (contex) => LoginScreen()),
+        MaterialPageRoute(
+          builder: (contex) => OtpVerificationScreen(
+            email: email,
+            purpose: OtpPurpose.registration,
+            initialExpirySeconds:
+                (response['expires_in_seconds'] as int?) ?? 300,
+            initialResendCooldownSeconds:
+                (response['resend_cooldown_seconds'] as int?) ?? 60,
+          ),
+        ),
       );
     } on DioException catch (e) {
       if (!mounted) return;
-      final message = e.response?.data['detail'] ?? "Signup failed";
+      final message = authRepo.extractErrorMessage(
+        e,
+        fallback: "Signup failed",
+      );
       ScaffoldMessenger.of(
-        context,  
-      ).showSnackBar(SnackBar(content: Text(message.toString())));
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
     } finally {
       if(mounted) {
         setState(() {
@@ -115,8 +135,12 @@ class _CreateScreenState extends State<CreateScreen> {
                       obscureText: false,
                       hintText: "Your name",
                       validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
+                        final trimmed = value?.trim() ?? '';
+                        if (trimmed.isEmpty) {
                           return "Full name is required";
+                        }
+                        if (trimmed.length < 2) {
+                          return "Full name must be at least 2 characters";
                         }
                         return null;
                       },
@@ -136,10 +160,12 @@ class _CreateScreenState extends State<CreateScreen> {
                       prefixicon: Icons.mail_outline_rounded,
                       obscureText: false,
                       validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
+                        final trimmed = value?.trim() ?? '';
+                        if (trimmed.isEmpty) {
                           return "Email is required";
                         }
-                        if (!value.contains('@') || !value.contains(".")) {
+                        if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                            .hasMatch(trimmed)) {
                           return "Enter a valid email";
                         }
                         return null;
@@ -166,6 +192,9 @@ class _CreateScreenState extends State<CreateScreen> {
                         }
                         if (value.length < 6) {
                           return "Password must at least 6 characters";
+                        }
+                        if (value.length > 72) {
+                          return "Password must not exceed 72 characters";
                         }
                         return null;
                       },

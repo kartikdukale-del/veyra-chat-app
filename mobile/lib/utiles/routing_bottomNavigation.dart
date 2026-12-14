@@ -28,6 +28,7 @@ class _RoutingBottomnavigationState extends State<RoutingBottomnavigation> {
       super.initState();
       currentIndex =widget.initialIndex;
   }
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       body:screens[currentIndex] ,

@@ -6,6 +6,8 @@ from app.model import (  # noqa: F401
     CoversationModel,
     ConversationMemberModel,
     MessageModel,
+    EmailOtpModel,
+    OtpRateLimitModel,
 )
 from app.route.user_route import router as user_router
 from app.route.conversation_route import router as conversation_router
