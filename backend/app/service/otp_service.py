@@ -15,7 +15,7 @@ from ..model.user_model import UserModel
 from ..schema.user_schema import UserCreate, UserResponse
 from .user_service import password_hash
 
-OTP_EXPIRY_MINUTES = 5
+OTP_EXPIRY_SECONDS = 60
 RESEND_COOLDOWN_SECONDS = 60
 RATE_LIMIT_WINDOW_MINUTES = 15
 MAX_REQUESTS_PER_WINDOW = 5
@@ -256,7 +256,7 @@ def request_registration_otp(
 
         otp = _generate_otp()
         expires_at = datetime.now(timezone.utc) + timedelta(
-            minutes=OTP_EXPIRY_MINUTES
+            seconds=OTP_EXPIRY_SECONDS
         )
         _invalidate_active_otps(normalized_email, PURPOSE_REGISTRATION, db)
 
@@ -290,7 +290,7 @@ def request_registration_otp(
     return {
         "message": "Verification code sent to your email address.",
         "email": normalized_email,
-        "expires_in_seconds": OTP_EXPIRY_MINUTES * 60,
+        "expires_in_seconds": OTP_EXPIRY_SECONDS,
         "resend_cooldown_seconds": RESEND_COOLDOWN_SECONDS,
     }
 
@@ -334,7 +334,7 @@ def resend_registration_otp(
 
         otp = _generate_otp()
         expires_at = datetime.now(timezone.utc) + timedelta(
-            minutes=OTP_EXPIRY_MINUTES
+            seconds=OTP_EXPIRY_SECONDS
         )
         _invalidate_active_otps(normalized_email, PURPOSE_REGISTRATION, db)
 
@@ -368,7 +368,7 @@ def resend_registration_otp(
     return {
         "message": "A new verification code has been sent to your email.",
         "email": normalized_email,
-        "expires_in_seconds": OTP_EXPIRY_MINUTES * 60,
+        "expires_in_seconds": OTP_EXPIRY_SECONDS,
         "resend_cooldown_seconds": RESEND_COOLDOWN_SECONDS,
     }
 
@@ -492,7 +492,7 @@ def request_password_reset_otp(
 
     return {
         "message": "If this email is registered and verified, a verification code has been sent.",
-        "expires_in_seconds": OTP_EXPIRY_MINUTES * 60,
+        "expires_in_seconds": OTP_EXPIRY_SECONDS,
         "resend_cooldown_seconds": RESEND_COOLDOWN_SECONDS,
     }
 

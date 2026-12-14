@@ -3,6 +3,7 @@ import 'package:app/const/custom_color.dart';
 import 'package:app/const/custom_fontweight.dart';
 import 'package:app/const/custom_input.dart';
 import 'package:app/const/custom_string.dart';
+import 'package:app/const/responsive_layout.dart';
 import 'package:app/repo/auth_repo.dart';
 import 'package:app/utiles/routing_bottomNavigation.dart';
 import 'package:app/view/reset_password_screen.dart';
@@ -22,7 +23,7 @@ class OtpVerificationScreen extends StatefulWidget {
     super.key,
     required this.email,
     required this.purpose,
-    this.initialExpirySeconds = 300,
+    this.initialExpirySeconds = 60,
     this.initialResendCooldownSeconds = 60,
   });
 
@@ -164,7 +165,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
       if (!mounted) return;
       otpController.clear();
       setState(() {
-        _expiryRemaining = (res['expires_in_seconds'] as int?) ?? 300;
+        _expiryRemaining = (res['expires_in_seconds'] as int?) ?? 60;
         _resendCooldown = (res['resend_cooldown_seconds'] as int?) ?? 60;
       });
       _startTimers();
@@ -207,8 +208,10 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
       backgroundColor: AppColor.white,
       body: SafeArea(
         child: SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 23, vertical: 20),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          child: ResponsiveContainer(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 23, vertical: 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -282,7 +285,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                         child: Text(
                           _expiryRemaining > 0
                               ? "Code expires in ${_formatDuration(_expiryRemaining)}"
-                              : "Code expired. Please resend OTP.",
+                              : "Code expired after 60 seconds. Please resend OTP.",
                           style: TextStyle(
                             color: _expiryRemaining > 0
                                 ? AppColor.grey
@@ -359,6 +362,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                   ],
                 ),
               ],
+            ),
             ),
           ),
         ),

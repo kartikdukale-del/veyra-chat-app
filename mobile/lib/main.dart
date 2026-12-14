@@ -12,8 +12,15 @@ class VeryaApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       navigatorKey: AuthRepo().navigatorKey,
-      title: "Verya Chat App",
+      title: "Veyra Chat App",
       debugShowCheckedModeBanner: false,
+      builder: (context, child) {
+        return GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: const SplashScreen(),
     );
   }

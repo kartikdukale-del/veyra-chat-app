@@ -4,3 +4,7 @@ from ..model.conversation_model import CoversationModel
 from ..model.conversation_member_model import ConversationMemberModel
 from ..model.email_otp_model import EmailOtpModel
 from ..model.otp_rate_limit_model import OtpRateLimitModel
+from ..model.message_deletion_model import MessageDeletionModel
+from ..model.blocked_user_model import BlockedUserModel
+from ..model.user_privacy_model import UserPrivacySettingsModel
+from ..model.device_token_model import DeviceTokenModel

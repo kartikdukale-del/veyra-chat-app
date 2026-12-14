@@ -2,6 +2,7 @@ import 'package:app/const/custom_color.dart';
 import 'package:app/const/custom_fontweight.dart';
 import 'package:app/const/custom_input.dart';
 import 'package:app/const/custom_string.dart';
+import 'package:app/const/responsive_layout.dart';
 import 'package:app/repo/auth_repo.dart';
 import 'package:app/view/login_screen.dart';
 import 'package:dio/dio.dart';
@@ -92,8 +93,10 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
       backgroundColor: AppColor.white,
       body: SafeArea(
         child: SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 23, vertical: 20),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          child: ResponsiveContainer(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 23, vertical: 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -205,6 +208,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                   ),
                 ),
               ],
+            ),
             ),
           ),
         ),

@@ -2,6 +2,7 @@ import 'package:app/const/custom_color.dart';
 import 'package:app/const/custom_fontweight.dart';
 import 'package:app/const/custom_input.dart';
 import 'package:app/const/custom_string.dart';
+import 'package:app/const/responsive_layout.dart';
 import 'package:app/repo/auth_repo.dart';
 import 'package:app/utiles/routing_bottomNavigation.dart';
 import 'package:app/view/create_screen.dart';
@@ -34,8 +35,11 @@ class _LoginScreenState extends State<LoginScreen> {
     return Scaffold(
       backgroundColor: AppColor.white,
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 23, vertical: 20),
+        child: SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          child: ResponsiveContainer(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 23, vertical: 20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -246,6 +250,8 @@ class _LoginScreenState extends State<LoginScreen> {
                 ],
               ),
             ],
+            ),
+          ),
           ),
         ),
       ),

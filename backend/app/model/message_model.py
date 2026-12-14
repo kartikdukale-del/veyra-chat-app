@@ -1,4 +1,13 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, func
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    func,
+    text,
+)
 from ..core.database import Base
 
 
@@ -11,6 +20,10 @@ class MessageModel(Base):
     )
     sender_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     content = Column(String(5000), nullable=False)
+    is_deleted_for_everyone = Column(
+        Boolean, nullable=False, server_default=text("false"), default=False
+    )
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

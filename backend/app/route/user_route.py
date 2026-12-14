@@ -1,13 +1,17 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
 from ..core.security import get_current_user
+from ..core.storage_service import delete_avatar_file, save_avatar_file
 from ..model.user_model import UserModel
 from ..schema.login_schema import UserLogin
 from ..schema.user_schema import (
+    DeviceTokenRequest,
     EmailRequest,
     OtpVerifyRequest,
+    PrivacySettingsResponse,
+    PrivacySettingsUpdate,
     ResetPasswordRequest,
     UserCreate,
     UserResponse,
@@ -21,10 +25,21 @@ from ..service.otp_service import (
     verify_password_reset_otp,
     verify_registration_otp,
 )
+from ..service.privacy_service import (
+    broadcast_presence_change,
+    get_or_create_settings,
+    serialize_user_public,
+)
 from ..service.user_service import (
+    block_user,
     get_all_users,
+    get_blocked_users,
     login_user,
+    register_device_token,
+    remove_device_token,
+    unblock_user,
     update_user_profile,
+    update_user_settings,
 )
 
 router = APIRouter(prefix="/users", tags=["Users"])
@@ -39,30 +54,21 @@ def _get_client_ip(request: Request) -> str | None:
     return None
 
 
-@router.post(
-    "/register/request-otp",
-    status_code=status.HTTP_200_OK,
-)
+@router.post("/register/request-otp", status_code=status.HTTP_200_OK)
 def register_request_otp(
     user: UserCreate, request: Request, db: Session = Depends(get_db)
 ):
     return request_registration_otp(user, db, ip_address=_get_client_ip(request))
 
 
-@router.post(
-    "/register/verify-otp",
-    status_code=status.HTTP_201_CREATED,
-)
+@router.post("/register/verify-otp", status_code=status.HTTP_201_CREATED)
 def register_verify_otp(
     payload: OtpVerifyRequest, db: Session = Depends(get_db)
 ):
     return verify_registration_otp(payload.email, payload.otp, db)
 
 
-@router.post(
-    "/register/resend-otp",
-    status_code=status.HTTP_200_OK,
-)
+@router.post("/register/resend-otp", status_code=status.HTTP_200_OK)
 def register_resend_otp(
     payload: EmailRequest, request: Request, db: Session = Depends(get_db)
 ):
@@ -71,12 +77,8 @@ def register_resend_otp(
     )
 
 
-@router.post(
-    "/signup",
-    status_code=status.HTTP_200_OK,
-)
+@router.post("/signup", status_code=status.HTTP_200_OK)
 def signup(user: UserCreate, request: Request, db: Session = Depends(get_db)):
-    # Do not create verified accounts without OTP verification
     return request_registration_otp(user, db, ip_address=_get_client_ip(request))
 
 
@@ -100,10 +102,7 @@ def login(user: UserLogin, db: Session = Depends(get_db)):
     return token
 
 
-@router.post(
-    "/forgot-password/request-otp",
-    status_code=status.HTTP_200_OK,
-)
+@router.post("/forgot-password/request-otp", status_code=status.HTTP_200_OK)
 def forgot_password_request_otp(
     payload: EmailRequest, request: Request, db: Session = Depends(get_db)
 ):
@@ -112,20 +111,14 @@ def forgot_password_request_otp(
     )
 
 
-@router.post(
-    "/forgot-password/verify-otp",
-    status_code=status.HTTP_200_OK,
-)
+@router.post("/forgot-password/verify-otp", status_code=status.HTTP_200_OK)
 def forgot_password_verify_otp(
     payload: OtpVerifyRequest, db: Session = Depends(get_db)
 ):
     return verify_password_reset_otp(payload.email, payload.otp, db)
 
 
-@router.post(
-    "/forgot-password/resend-otp",
-    status_code=status.HTTP_200_OK,
-)
+@router.post("/forgot-password/resend-otp", status_code=status.HTTP_200_OK)
 def forgot_password_resend_otp(
     payload: EmailRequest, request: Request, db: Session = Depends(get_db)
 ):
@@ -134,10 +127,7 @@ def forgot_password_resend_otp(
     )
 
 
-@router.post(
-    "/forgot-password/reset",
-    status_code=status.HTTP_200_OK,
-)
+@router.post("/forgot-password/reset", status_code=status.HTTP_200_OK)
 def forgot_password_reset(
     payload: ResetPasswordRequest, db: Session = Depends(get_db)
 ):
@@ -146,7 +136,7 @@ def forgot_password_reset(
     )
 
 
-@router.get("/", response_model=list[UserResponse])
+@router.get("/")
 def get_users(
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
@@ -171,8 +161,129 @@ def update_my_profile(
     if err:
         code = (
             status.HTTP_409_CONFLICT
-            if "already" in err.lower()
+            if ("already" in err.lower() or "taken" in err.lower())
             else status.HTTP_400_BAD_REQUEST
         )
         raise HTTPException(status_code=code, detail=err)
     return updated_user
+
+
+@router.post("/me/avatar", response_model=UserResponse)
+async def upload_my_avatar(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user),
+):
+    old_url = current_user.avatar_url
+    new_url = await save_avatar_file(current_user.id, file)
+    current_user.avatar_url = new_url
+    db.commit()
+    db.refresh(current_user)
+    if old_url and old_url != new_url:
+        delete_avatar_file(old_url)
+    return current_user
+
+
+@router.delete("/me/avatar", response_model=UserResponse)
+def remove_my_avatar(
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user),
+):
+    old_url = current_user.avatar_url
+    current_user.avatar_url = None
+    db.commit()
+    db.refresh(current_user)
+    delete_avatar_file(old_url)
+    return current_user
+
+
+@router.get("/settings", response_model=PrivacySettingsResponse)
+def get_my_settings(
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user),
+):
+    return get_or_create_settings(current_user.id, db)
+
+
+@router.patch("/settings", response_model=PrivacySettingsResponse)
+async def update_my_settings(
+    payload: PrivacySettingsUpdate,
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user),
+):
+    updated = update_user_settings(current_user, payload, db)
+    await broadcast_presence_change(current_user.id)
+    return updated
+
+
+@router.get("/blocked")
+def list_blocked_users(
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user),
+):
+    return get_blocked_users(current_user, db)
+
+
+@router.post("/block/{target_user_id}")
+async def block_user_api(
+    target_user_id: int,
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user),
+):
+    ok, err = block_user(current_user, target_user_id, db)
+    if not ok:
+        code = (
+            status.HTTP_404_NOT_FOUND
+            if err == "User not found"
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=err)
+    await broadcast_presence_change(current_user.id)
+    return {"blocked": True, "user_id": target_user_id}
+
+
+@router.delete("/block/{target_user_id}")
+async def unblock_user_api(
+    target_user_id: int,
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user),
+):
+    unblock_user(current_user, target_user_id, db)
+    await broadcast_presence_change(current_user.id)
+    return {"blocked": False, "user_id": target_user_id}
+
+
+@router.post("/device-token")
+def register_device_token_api(
+    payload: DeviceTokenRequest,
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user),
+):
+    register_device_token(current_user, payload.token, payload.platform, db)
+    return {"registered": True}
+
+
+@router.delete("/device-token")
+def remove_device_token_api(
+    payload: DeviceTokenRequest,
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user),
+):
+    remove_device_token(current_user, payload.token, db)
+    return {"removed": True}
+
+
+@router.get("/{user_id}")
+def get_user_profile_by_id(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user),
+):
+    user = (
+        db.query(UserModel)
+        .filter(UserModel.id == user_id, UserModel.is_verified.is_(True))
+        .first()
+    )
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return serialize_user_public(user, current_user.id, db)

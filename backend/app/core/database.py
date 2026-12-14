@@ -43,13 +43,22 @@ def run_safe_migrations():
         # Preserve existing legacy accounts as verified while enforcing FALSE default for new rows
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT TRUE",
         "ALTER TABLE users ALTER COLUMN is_verified SET DEFAULT FALSE",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(50)",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(500)",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen TIMESTAMPTZ",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_username ON users (username) WHERE username IS NOT NULL",
+        "ALTER TABLE conversations_members ADD COLUMN IF NOT EXISTS last_read_message_id INTEGER",
         "ALTER TABLE messages ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ",
+        "ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_deleted_for_everyone BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ",
         "CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages (conversation_id)",
         "CREATE INDEX IF NOT EXISTS idx_conv_members_user_id ON conversations_members (user_id)",
         "CREATE INDEX IF NOT EXISTS idx_conv_members_conv_id ON conversations_members (conversation_id)",
         "CREATE INDEX IF NOT EXISTS idx_email_otps_email_purpose ON email_otps (email, purpose)",
         "CREATE INDEX IF NOT EXISTS idx_otp_rate_email_purpose_created ON otp_rate_limits (email, purpose, created_at)",
         "CREATE INDEX IF NOT EXISTS idx_otp_rate_ip_created ON otp_rate_limits (ip_address, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_msg_deletions_msg_user ON message_deletions (message_id, user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_blocked_users_pair ON blocked_users (blocker_id, blocked_id)",
     ]
     with engine.begin() as conn:
         for stmt in statements:

@@ -88,7 +88,7 @@ def _build_otp_html(title: str, intro: str, otp: str) -> str:
           </tr>
           <tr>
             <td style="font-size:13px;line-height:1.5;color:#4A5568;padding-top:20px;">
-              This verification code will expire in <strong>5 minutes</strong>.
+              This verification code will expire in <strong>60 seconds</strong>.
             </td>
           </tr>
           <tr>
@@ -127,7 +127,7 @@ def send_otp_email(to_email: str, otp: str, purpose: str) -> None:
         f"Veyra - {title}\n\n"
         f"{intro}\n\n"
         f"Your 6-digit code: {otp}\n\n"
-        "This code will expire in 5 minutes.\n"
+        "This code will expire in 60 seconds.\n"
         "Security Warning: Do not share this code with anyone."
     )
 

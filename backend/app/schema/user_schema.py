@@ -9,6 +9,9 @@ class UserCreate(BaseModel):
 
 class UserUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=100)
+    username: str | None = Field(
+        default=None, min_length=3, max_length=30, pattern=r"^[a-zA-Z0-9_]+$"
+    )
     email: EmailStr | None = None
     about: str | None = Field(default=None, max_length=255)
 
@@ -18,9 +21,38 @@ class UserResponse(BaseModel):
 
     id: int
     full_name: str
+    username: str | None = None
     email: EmailStr
     about: str | None = "Available"
+    avatar_url: str | None = None
     is_verified: bool = True
+
+
+class PrivacySettingsUpdate(BaseModel):
+    last_seen_visibility: str | None = Field(
+        default=None, pattern=r"^(everyone|contacts|nobody)$"
+    )
+    online_visibility: str | None = Field(
+        default=None, pattern=r"^(everyone|contacts|nobody)$"
+    )
+    notifications_enabled: bool | None = None
+    sound_enabled: bool | None = None
+    enter_to_send: bool | None = None
+
+
+class PrivacySettingsResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    last_seen_visibility: str = "everyone"
+    online_visibility: str = "everyone"
+    notifications_enabled: bool = True
+    sound_enabled: bool = True
+    enter_to_send: bool = True
+
+
+class DeviceTokenRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=512)
+    platform: str = Field(default="android", max_length=32)
 
 
 class EmailRequest(BaseModel):
