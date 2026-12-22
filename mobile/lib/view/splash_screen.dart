@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:app/const/custom_color.dart';
 import 'package:app/const/custom_string.dart';
 import 'package:app/repo/auth_repo.dart';
@@ -21,25 +22,30 @@ class _SplashScreenState extends State<SplashScreen> {
   }
 
   Future<void> _checkSession() async {
-    await Future.delayed(const Duration(seconds: 2));
+    final token = await _authRepo.getToken();
     if (!mounted) return;
 
-    final token = await _authRepo.getToken();
-    if (token != null && token.isNotEmpty) {
-      try {
-        await _authRepo.getCurrent(forceRefresh: true);
-        if (!mounted) return;
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (context) => RoutingBottomnavigation()),
-        );
-        return;
-      } catch (_) {
-        await _authRepo.logout();
-      }
+    if (token != null &&
+        token.isNotEmpty &&
+        !_authRepo.isTokenLocallyExpired(token)) {
+      // Warm cached user in background; 401 interceptor handles revoked tokens safely
+      unawaited(
+        _authRepo.getCurrent().then<void>((_) {}, onError: (_) {}),
+      );
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (context) => const RoutingBottomnavigation(),
+        ),
+      );
+      return;
     }
 
-    if (!mounted) return;
+    if (token != null && token.isNotEmpty) {
+      await _authRepo.logout();
+      if (!mounted) return;
+    }
+
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(builder: (context) => const LoginScreen()),
@@ -57,17 +63,15 @@ class _SplashScreenState extends State<SplashScreen> {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Spacer(),
-              Container(
-                child: Column(
-                  children: [
-                    Image.asset("assets/icon/logo.png", height: 80, width: 80),
-                    Text(AppString.verya, style: TextStyle(fontSize: 30)),
-                    Text(
-                      AppString.closer,
-                      style: TextStyle(color: AppColor.grey, fontSize: 12),
-                    ),
-                  ],
-                ),
+              Column(
+                children: [
+                  Image.asset("assets/icon/logo.png", height: 80, width: 80),
+                  Text(AppString.verya, style: TextStyle(fontSize: 30)),
+                  Text(
+                    AppString.closer,
+                    style: TextStyle(color: AppColor.grey, fontSize: 12),
+                  ),
+                ],
               ),
               Spacer(),
               Padding(

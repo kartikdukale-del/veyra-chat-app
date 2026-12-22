@@ -19,13 +19,22 @@ class UserAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final resolved = AuthRepo().resolveMediaUrl(avatarUrl);
     final hasImage = resolved != null && resolved.isNotEmpty;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final cachePx = (radius * 2 * dpr).round().clamp(32, 512);
+    final ImageProvider? imageProvider = hasImage
+        ? ResizeImage.resizeIfNeeded(
+            cachePx,
+            cachePx,
+            NetworkImage(resolved),
+          )
+        : null;
 
     return Stack(
       clipBehavior: Clip.none,
       children: [
         CircleAvatar(
           radius: radius,
-          backgroundImage: hasImage ? NetworkImage(resolved) : null,
+          backgroundImage: imageProvider,
           onBackgroundImageError: hasImage ? (_, _) {} : null,
           child: hasImage ? null : Icon(Icons.person, size: radius),
         ),

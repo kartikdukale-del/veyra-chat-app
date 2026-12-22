@@ -1,3 +1,4 @@
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from pwdlib import PasswordHash
 
@@ -6,7 +7,10 @@ from ..model.blocked_user_model import BlockedUserModel
 from ..model.device_token_model import DeviceTokenModel
 from ..model.user_model import UserModel
 from ..schema.user_schema import PrivacySettingsUpdate, UserUpdate
-from .privacy_service import get_or_create_settings, serialize_user_public
+from .privacy_service import (
+    get_or_create_settings,
+    serialize_users_public_bulk,
+)
 
 password_hash = PasswordHash.recommended()
 
@@ -33,17 +37,36 @@ def login_user(email: str, password: str, db: Session):
     }, None
 
 
-def get_all_users(current_user: UserModel, db: Session) -> list[dict]:
-    users = (
+def get_all_users(
+    current_user: UserModel,
+    db: Session,
+    q: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[dict]:
+    query = (
         db.query(UserModel)
         .filter(UserModel.id != current_user.id)
         .filter(UserModel.is_verified.is_(True))
         .filter(UserModel.email != "testuser123@example.com")
         .filter(UserModel.full_name != "Test User")
-        .order_by(UserModel.full_name.asc())
-        .all()
     )
-    return [serialize_user_public(u, current_user.id, db) for u in users]
+    if q:
+        term = f"%{q.strip()}%"
+        query = query.filter(
+            or_(
+                UserModel.full_name.ilike(term),
+                UserModel.username.ilike(term),
+            )
+        )
+    query = query.order_by(UserModel.full_name.asc())
+    if offset > 0:
+        query = query.offset(offset)
+    if limit is not None:
+        query = query.limit(limit)
+
+    users = query.all()
+    return serialize_users_public_bulk(users, current_user.id, db)
 
 
 def update_user_profile(
@@ -163,7 +186,9 @@ def get_blocked_users(current_user: UserModel, db: Session) -> list[dict]:
         .order_by(UserModel.full_name.asc())
         .all()
     )
-    return [serialize_user_public(u, current_user.id, db) for u in rows]
+    return serialize_users_public_bulk(
+        rows, current_user.id, db, all_are_contacts=True
+    )
 
 
 def register_device_token(

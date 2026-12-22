@@ -1,6 +1,8 @@
+import asyncio
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from ..core.database import get_db
 from ..core.security import get_current_user
@@ -98,13 +100,37 @@ def create_conversation_api(
     }
 
 
+def _send_first_sync(
+    target_user_id: int,
+    current_user: UserModel,
+    content: str,
+    db: Session,
+) -> tuple[int | None, dict | None, int | None, str | None]:
+    conv, msg, err = send_first_message(
+        target_user_id,
+        current_user,
+        content,
+        db,
+    )
+    if err or conv is None or msg is None:
+        return None, None, None, err
+    serialized = serialize_message(msg)
+    target_unread = get_unread_count(conv.id, target_user_id, db)
+    return conv.id, serialized, target_unread, None
+
+
 @router.post("/send-first")
 async def send_first_message_api(
     payload: FirstMessageRequest,
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
 ):
-    conv, msg, err = send_first_message(
+    sender_id = current_user.id
+    sender_name = current_user.full_name
+    sender_avatar = current_user.avatar_url
+
+    conv_id, serialized, target_unread, err = await run_in_threadpool(
+        _send_first_sync,
         payload.target_user_id,
         current_user,
         payload.content,
@@ -117,34 +143,56 @@ async def send_first_message_api(
         )
     if err == "EMPTY":
         raise HTTPException(status_code=400, detail="Message cannot be empty")
-    if conv is None or msg is None:
+    if conv_id is None or serialized is None:
         raise HTTPException(status_code=404, detail="User not found")
 
-    serialized = serialize_message(msg)
     event_payload = {
         "type": "new_message",
         "message": serialized,
         "client_msg_id": payload.client_msg_id,
-        "sender_name": current_user.full_name,
-        "sender_avatar_url": current_user.avatar_url,
+        "sender_name": sender_name,
+        "sender_avatar_url": sender_avatar,
     }
 
-    await ws_manager.broadcast_to_conversation(conv.id, event_payload)
-
-    for uid in (current_user.id, payload.target_user_id):
-        unread = get_unread_count(conv.id, uid, db)
-        await ws_manager.send_to_user(
-            uid,
-            {
-                **event_payload,
-                "unread_count": unread,
-            },
-        )
+    await asyncio.gather(
+        ws_manager.broadcast_to_conversation(conv_id, event_payload),
+        ws_manager.send_to_user(
+            sender_id, {**event_payload, "unread_count": 0}
+        ),
+        ws_manager.send_to_user(
+            payload.target_user_id,
+            {**event_payload, "unread_count": target_unread or 0},
+        ),
+        return_exceptions=True,
+    )
 
     return {
-        "conversation_id": conv.id,
+        "conversation_id": conv_id,
         "message": serialized,
     }
+
+
+def _mark_read_sync(
+    conversation_id: int,
+    user_id: int,
+    last_message_id: int | None,
+    db: Session,
+) -> tuple[bool, int | None, list[int]]:
+    read_id, other_ids = mark_conversation_read(
+        conversation_id, user_id, last_message_id, db
+    )
+    if not other_ids and read_id is None:
+        is_member = (
+            db.query(ConversationMemberModel)
+            .filter(
+                ConversationMemberModel.conversation_id == conversation_id,
+                ConversationMemberModel.user_id == user_id,
+            )
+            .first()
+        )
+        if is_member is None:
+            return False, None, []
+    return True, read_id, other_ids
 
 
 @router.post("/{conversation_id}/read")
@@ -154,33 +202,14 @@ async def mark_conversation_read_api(
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
 ):
-    read_id, other_ids = mark_conversation_read(
-        conversation_id, current_user.id, last_message_id, db
+    is_member, read_id, other_ids = await run_in_threadpool(
+        _mark_read_sync, conversation_id, current_user.id, last_message_id, db
     )
-    if not other_ids and read_id is None:
-        # Check if user is actually a member of an empty conversation vs not a member
-        is_member = (
-            db.query(ConversationMemberModel)
-            .filter(
-                ConversationMemberModel.conversation_id == conversation_id,
-                ConversationMemberModel.user_id == current_user.id,
-            )
-            .first()
+    if not is_member:
+        raise HTTPException(
+            status_code=403,
+            detail="You are not a member of this conversation",
         )
-        if is_member is None:
-            raise HTTPException(
-                status_code=403,
-                detail="You are not a member of this conversation",
-            )
-
-    await ws_manager.send_to_user(
-        current_user.id,
-        {
-            "type": "unread_update",
-            "conversation_id": conversation_id,
-            "unread_count": 0,
-        },
-    )
 
     read_event = {
         "type": "messages_read",
@@ -188,11 +217,21 @@ async def mark_conversation_read_api(
         "reader_id": current_user.id,
         "last_read_message_id": read_id,
     }
-    await ws_manager.broadcast_to_conversation(
-        conversation_id, read_event, exclude_user_id=current_user.id
+    await asyncio.gather(
+        ws_manager.send_to_user(
+            current_user.id,
+            {
+                "type": "unread_update",
+                "conversation_id": conversation_id,
+                "unread_count": 0,
+            },
+        ),
+        ws_manager.broadcast_to_conversation(
+            conversation_id, read_event, exclude_user_id=current_user.id
+        ),
+        *(ws_manager.send_to_user(uid, read_event) for uid in other_ids),
+        return_exceptions=True,
     )
-    for uid in other_ids:
-        await ws_manager.send_to_user(uid, read_event)
 
     return {
         "conversation_id": conversation_id,

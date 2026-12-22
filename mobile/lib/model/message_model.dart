@@ -46,6 +46,7 @@ class Message {
       deletedAt: json['deleted_at'] != null
           ? DateTime.tryParse(json['deleted_at'].toString())?.toLocal()
           : null,
+      clientMsgId: json['client_msg_id'] as String?,
       isPending: false,
     );
   }

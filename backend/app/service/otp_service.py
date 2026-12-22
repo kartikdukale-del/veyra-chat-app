@@ -45,6 +45,25 @@ def _hash_reset_token(token: str) -> str:
     ).hexdigest()
 
 
+def _hash_otp(email: str, purpose: str, otp: str) -> str:
+    msg = f"{purpose}:{email}:{otp}".encode("utf-8")
+    return hmac.new(
+        SECRET_KEY.encode("utf-8"),
+        msg,
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _verify_otp_hash(
+    email: str, purpose: str, provided_otp: str, stored_hash: str
+) -> bool:
+    cleaned = provided_otp.strip()
+    if stored_hash.startswith("$argon2"):
+        return password_hash.verify(cleaned, stored_hash)
+    expected = _hash_otp(email, purpose, cleaned)
+    return hmac.compare_digest(expected, stored_hash)
+
+
 def _acquire_xact_locks(db: Session, lock_keys: list[str]) -> None:
     """Acquire deterministic PostgreSQL transaction-scoped advisory locks."""
     if db.bind is None or db.bind.dialect.name != "postgresql":
@@ -70,10 +89,11 @@ def _check_and_record_rate_limit(
     now = datetime.now(timezone.utc)
     window_start = now - timedelta(minutes=RATE_LIMIT_WINDOW_MINUTES)
 
-    # Prune stale rate-limit records older than 24h to keep the table compact
-    db.query(OtpRateLimitModel).filter(
-        OtpRateLimitModel.created_at < now - timedelta(hours=24)
-    ).delete(synchronize_session=False)
+    # Prune stale rate-limit records periodically to avoid write churn on every request
+    if secrets.randbelow(20) == 0:
+        db.query(OtpRateLimitModel).filter(
+            OtpRateLimitModel.created_at < now - timedelta(hours=24)
+        ).delete(synchronize_session=False)
 
     recent_email_rows = (
         db.query(OtpRateLimitModel)
@@ -205,7 +225,7 @@ def _validate_otp_record(
             detail="Maximum verification attempts exceeded. Please request a new code.",
         )
 
-    if not password_hash.verify(otp.strip(), record.otp_hash):
+    if not _verify_otp_hash(email, purpose, otp, record.otp_hash):
         record.attempts += 1
         remaining = MAX_VERIFY_ATTEMPTS - record.attempts
         if remaining <= 0:
@@ -262,7 +282,7 @@ def request_registration_otp(
 
         otp_record = EmailOtpModel(
             email=normalized_email,
-            otp_hash=password_hash.hash(otp),
+            otp_hash=_hash_otp(normalized_email, PURPOSE_REGISTRATION, otp),
             purpose=PURPOSE_REGISTRATION,
             pending_full_name=user.full_name.strip(),
             pending_password_hash=password_hash.hash(user.password),
@@ -340,7 +360,7 @@ def resend_registration_otp(
 
         otp_record = EmailOtpModel(
             email=normalized_email,
-            otp_hash=password_hash.hash(otp),
+            otp_hash=_hash_otp(normalized_email, PURPOSE_REGISTRATION, otp),
             purpose=PURPOSE_REGISTRATION,
             pending_full_name=latest_pending.pending_full_name,
             pending_password_hash=latest_pending.pending_password_hash,
@@ -474,7 +494,7 @@ def request_password_reset_otp(
 
         otp_record = EmailOtpModel(
             email=normalized_email,
-            otp_hash=password_hash.hash(otp),
+            otp_hash=_hash_otp(normalized_email, PURPOSE_PASSWORD_RESET, otp),
             purpose=PURPOSE_PASSWORD_RESET,
             expires_at=expires_at,
             attempts=0,

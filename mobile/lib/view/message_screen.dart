@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:app/const/custom_color.dart';
 import 'package:app/const/custom_fontweight.dart';
 import 'package:app/const/custom_messgae.dart';
@@ -12,7 +11,6 @@ import 'package:app/repo/auth_repo.dart';
 import 'package:app/repo/notification_service.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 
 class MessageScreen extends StatefulWidget {
   final String userName;
@@ -39,36 +37,39 @@ class _MessageScreenState extends State<MessageScreen>
   final ScrollController _scrollController = ScrollController();
   final FocusNode _inputFocusNode = FocusNode();
 
+  static const int _pageSize = 50;
+
   List<Message> messages = [];
   bool isLoading = true;
+  bool _isLoadingOlder = false;
+  bool _hasMoreOlder = true;
   int? _currentUserId;
   int? _conversationId;
   UserModel? _otherUser;
   int? _otherLastReadMessageId;
   bool _enterToSend = true;
+  bool _didMutateOutsideWs = false;
 
-  WebSocketChannel? _channel;
-  StreamSubscription? _wsSubscription;
   StreamSubscription? _userEventSub;
-  Timer? _pingTimer;
-  Timer? _reconnectTimer;
   Timer? _fallbackSyncTimer;
   Timer? _typingStopTimer;
   Timer? _otherTypingClearTimer;
+  final Map<String, Timer> _pendingAckTimers = {};
 
-  bool _isConnected = false;
   bool _isDisposed = false;
   bool _isSyncing = false;
   bool _isOtherTyping = false;
   bool _isSendingTyping = false;
   DateTime? _lastTypingSentAt;
-  int _reconnectAttempts = 0;
+  DateTime? _lastSyncAt;
   double _lastBottomInset = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _scrollController.addListener(_onScroll);
+    authRepo.userSocketConnected.addListener(_onSocketStatusChanged);
     _conversationId = widget.conversationId;
     _otherUser = widget.targetUser;
     _otherLastReadMessageId = widget.otherLastReadMessageId;
@@ -84,42 +85,90 @@ class _MessageScreenState extends State<MessageScreen>
   void didChangeMetrics() {
     super.didChangeMetrics();
     if (!mounted || _isDisposed) return;
-    final bottomInset = WidgetsBinding
-        .instance.platformDispatcher.views.first.viewInsets.bottom;
+    final view = View.maybeOf(context);
+    final bottomInset = view?.viewInsets.bottom ?? 0;
     if (bottomInset > _lastBottomInset) {
       _scrollToBottom();
     }
     _lastBottomInset = bottomInset;
   }
 
-  Future<void> _initChat() async {
-    try {
-      final settings = await authRepo.getSettings();
-      _enterToSend = settings.enterToSend;
-    } catch (_) {}
-
-    if (_otherUser != null) {
-      try {
-        final fresh = await authRepo.getUserById(_otherUser!.id);
-        if (mounted && !_isDisposed) {
-          setState(() {
-            _otherUser = fresh;
-          });
-        }
-      } catch (_) {}
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_isDisposed) return;
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _sendTypingStop();
+      _fallbackSyncTimer?.cancel();
+      _fallbackSyncTimer = null;
+    } else if (state == AppLifecycleState.resumed) {
+      _onSocketStatusChanged();
+      if (_conversationId != null) {
+        _syncMissedMessages();
+      }
     }
+  }
+
+  void _onSocketStatusChanged() {
+    if (_isDisposed || _conversationId == null) return;
+    if (authRepo.isUserSocketConnected) {
+      _fallbackSyncTimer?.cancel();
+      _fallbackSyncTimer = null;
+    } else {
+      _startFallbackSyncTimer();
+    }
+  }
+
+  void _onScroll() {
+    if (_isDisposed ||
+        !_hasMoreOlder ||
+        _isLoadingOlder ||
+        isLoading ||
+        _conversationId == null ||
+        !_scrollController.hasClients) {
+      return;
+    }
+    if (_scrollController.position.pixels <= 120) {
+      _loadOlderMessages();
+    }
+  }
+
+  Future<void> _initChat() async {
+    unawaited(authRepo.connectUserSocket());
+
+    final settingsFuture = authRepo
+        .getSettings()
+        .then((s) {
+          _enterToSend = s.enterToSend;
+        })
+        .catchError((_) {});
+
+    final profileFuture = _otherUser != null
+        ? authRepo
+            .getUserById(_otherUser!.id)
+            .then((fresh) {
+              if (mounted && !_isDisposed) {
+                setState(() {
+                  _otherUser = fresh;
+                });
+              }
+            })
+            .catchError((_) {})
+        : Future.value();
 
     if (_conversationId != null) {
-      await loadMessages();
-      if (!_isDisposed) {
-        await _connectWebSocket();
+      await Future.wait([settingsFuture, loadMessages(), profileFuture]);
+      if (!_isDisposed && !authRepo.isUserSocketConnected) {
         _startFallbackSyncTimer();
       }
     } else {
-      try {
-        final me = await authRepo.getCurrent();
-        _currentUserId = me.id;
-      } catch (_) {}
+      final userFuture = authRepo
+          .getCurrent()
+          .then((me) {
+            _currentUserId = me.id;
+          })
+          .catchError((_) {});
+      await Future.wait([settingsFuture, userFuture, profileFuture]);
       if (mounted && !_isDisposed) {
         setState(() {
           isLoading = false;
@@ -154,9 +203,27 @@ class _MessageScreenState extends State<MessageScreen>
     return maxId;
   }
 
+  int? get _oldestServerMessageId {
+    int? minId;
+    for (final msg in messages) {
+      if (msg.id != null && (minId == null || msg.id! < minId)) {
+        minId = msg.id;
+      }
+    }
+    return minId;
+  }
+
   Future<void> _markAsRead({int? upToId}) async {
     final convId = _conversationId;
     if (convId == null || _isDisposed) return;
+    if (authRepo.sendUserSocketEvent({
+      "type": "mark_read",
+      "conversation_id": convId,
+      "last_message_id": ?upToId,
+    })) {
+      await NotificationService().cancelForConversation(convId);
+      return;
+    }
     try {
       await authRepo.markConversationRead(convId, lastMessageId: upToId);
       await NotificationService().cancelForConversation(convId);
@@ -167,10 +234,14 @@ class _MessageScreenState extends State<MessageScreen>
     final convId = _conversationId;
     if (convId == null) return;
     try {
-      final currentUser = await authRepo.getCurrent();
+      final results = await Future.wait([
+        authRepo.getCurrent(),
+        authRepo.getMessages(convId, limit: _pageSize),
+      ]);
+      final currentUser = results[0] as UserModel;
+      final response = results[1] as List<dynamic>;
       _currentUserId = currentUser.id;
 
-      final response = await authRepo.getMessages(convId);
       final loaded = response
           .map(
             (item) => Message.fromJson(
@@ -182,8 +253,10 @@ class _MessageScreenState extends State<MessageScreen>
 
       if (!mounted || _isDisposed) return;
 
+      _lastSyncAt = DateTime.now().toUtc();
       setState(() {
         messages = loaded;
+        _hasMoreOlder = loaded.length >= _pageSize;
         isLoading = false;
       });
       _scrollToBottom(jump: true);
@@ -199,39 +272,121 @@ class _MessageScreenState extends State<MessageScreen>
     }
   }
 
+  Future<void> _loadOlderMessages() async {
+    final convId = _conversationId;
+    final oldestId = _oldestServerMessageId;
+    if (convId == null ||
+        oldestId == null ||
+        _isLoadingOlder ||
+        !_hasMoreOlder ||
+        _currentUserId == null) {
+      return;
+    }
+
+    _isLoadingOlder = true;
+    final prevMaxExtent = _scrollController.hasClients
+        ? _scrollController.position.maxScrollExtent
+        : 0.0;
+    final prevOffset =
+        _scrollController.hasClients ? _scrollController.position.pixels : 0.0;
+
+    try {
+      final response = await authRepo.getMessages(
+        convId,
+        beforeId: oldestId,
+        limit: _pageSize,
+      );
+      if (_isDisposed || !mounted) return;
+      final older = response
+          .map(
+            (item) => Message.fromJson(
+              Map<String, dynamic>.from(item),
+              _currentUserId!,
+            ),
+          )
+          .where((o) => o.id == null || !messages.any((m) => m.id == o.id))
+          .toList();
+
+      setState(() {
+        messages.insertAll(0, older);
+        _hasMoreOlder = response.length >= _pageSize;
+      });
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_isDisposed || !_scrollController.hasClients) return;
+        final newMaxExtent = _scrollController.position.maxScrollExtent;
+        final delta = newMaxExtent - prevMaxExtent;
+        if (delta > 0) {
+          _scrollController.jumpTo(prevOffset + delta);
+        }
+      });
+    } catch (e) {
+      debugPrint("Load older messages error: $e");
+    } finally {
+      _isLoadingOlder = false;
+    }
+  }
+
   Future<void> _syncMissedMessages() async {
     final convId = _conversationId;
     if (convId == null || _isDisposed || _isSyncing || _currentUserId == null) {
       return;
     }
     _isSyncing = true;
+    final syncStart = DateTime.now().toUtc();
     try {
       final response = await authRepo.getMessages(
         convId,
         afterId: _lastServerMessageId,
+        updatedSince: _lastSyncAt,
       );
-      if (_isDisposed || !mounted || response.isEmpty) return;
+      if (_isDisposed || !mounted) return;
+      _lastSyncAt = syncStart;
+      if (response.isEmpty) return;
 
-      bool added = false;
+      bool addedNew = false;
+      bool mutatedExisting = false;
       int? latestIncomingId;
+
       setState(() {
         for (final item in response) {
           final incoming = Message.fromJson(
             Map<String, dynamic>.from(item),
             _currentUserId!,
           );
-          if (incoming.id != null &&
-              !messages.any((m) => m.id == incoming.id)) {
-            messages.add(incoming);
-            added = true;
-            if (!incoming.isMe) {
-              latestIncomingId = incoming.id;
+          if (incoming.id == null) continue;
+
+          final existingIdx = messages.indexWhere((m) => m.id == incoming.id);
+          if (existingIdx != -1) {
+            messages[existingIdx] = incoming;
+            mutatedExisting = true;
+            continue;
+          }
+
+          if (incoming.clientMsgId != null) {
+            _pendingAckTimers.remove(incoming.clientMsgId)?.cancel();
+            final pendingIdx = messages.indexWhere(
+              (m) => m.clientMsgId == incoming.clientMsgId,
+            );
+            if (pendingIdx != -1) {
+              messages[pendingIdx] = incoming;
+              mutatedExisting = true;
+              continue;
             }
+          }
+
+          messages.add(incoming);
+          addedNew = true;
+          if (!incoming.isMe) {
+            latestIncomingId = incoming.id;
           }
         }
       });
-      if (added) {
-        _scrollToBottom();
+
+      if (addedNew || mutatedExisting) {
+        if (addedNew) {
+          _scrollToBottom();
+        }
         if (latestIncomingId != null) {
           _markAsRead(upToId: latestIncomingId);
         }
@@ -243,64 +398,16 @@ class _MessageScreenState extends State<MessageScreen>
     }
   }
 
-  Future<void> _connectWebSocket() async {
-    final convId = _conversationId;
-    if (_isDisposed || convId == null) return;
-    _cleanupWebSocket();
-
-    final token = await authRepo.getToken();
-    if (token == null || token.isEmpty || _isDisposed) return;
-
-    final wsUrl =
-        "${authRepo.wsBaseUrl}/ws/conversations/$convId?token=${Uri.encodeQueryComponent(token)}";
-
-    try {
-      final channel = WebSocketChannel.connect(Uri.parse(wsUrl));
-      _channel = channel;
-
-      await channel.ready;
-      if (_isDisposed) {
-        channel.sink.close();
-        return;
-      }
-
-      setState(() {
-        _isConnected = true;
-        _reconnectAttempts = 0;
-      });
-
-      await _syncMissedMessages();
-
-      _pingTimer?.cancel();
-      _pingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-        if (_isConnected && _channel != null) {
-          try {
-            _channel!.sink.add(jsonEncode({"type": "ping"}));
-          } catch (_) {}
-        }
-      });
-
-      _wsSubscription = channel.stream.listen(
-        _handleWebSocketMessage,
-        onError: (error) {
-          debugPrint("WebSocket error: $error");
-          _handleDisconnect();
-        },
-        onDone: () {
-          debugPrint("WebSocket closed");
-          _handleDisconnect();
-        },
-        cancelOnError: true,
-      );
-    } catch (e) {
-      debugPrint("WebSocket connect error: $e");
-      _handleDisconnect();
-    }
-  }
-
   void _handleGlobalUserEvent(Map<String, dynamic> event) {
     if (_isDisposed || !mounted) return;
     final type = event['type'];
+
+    if (type == '_ws_connected') {
+      if (_conversationId != null) {
+        _syncMissedMessages();
+      }
+      return;
+    }
 
     if (type == 'presence_update' && _otherUser != null) {
       if (event['user_id'] == _otherUser!.id) {
@@ -316,142 +423,151 @@ class _MessageScreenState extends State<MessageScreen>
           );
         });
       }
-    } else if (type == 'new_message' &&
-        _conversationId == null &&
-        _otherUser != null &&
-        event['message'] != null) {
-      // If a deferred chat receives a first message from the other user while open
-      final msgMap = Map<String, dynamic>.from(event['message']);
-      if (msgMap['sender_id'] == _otherUser!.id &&
-          msgMap['conversation_id'] != null) {
-        final convId = msgMap['conversation_id'] as int;
-        _conversationId = convId;
-        NotificationService().activeConversationId = convId;
-        loadMessages();
-        _connectWebSocket();
-        _startFallbackSyncTimer();
-      }
+      return;
     }
-  }
 
-  void _handleWebSocketMessage(dynamic raw) {
-    if (_isDisposed || !mounted || _currentUserId == null) return;
-    try {
-      final data = Map<String, dynamic>.from(jsonDecode(raw.toString()));
-      final eventType = data['type'];
+    if (_conversationId == null) {
+      if (type == 'new_message' &&
+          _otherUser != null &&
+          event['message'] != null) {
+        final msgMap = Map<String, dynamic>.from(event['message']);
+        if (msgMap['sender_id'] == _otherUser!.id &&
+            msgMap['conversation_id'] != null) {
+          final convId = msgMap['conversation_id'] as int;
+          _conversationId = convId;
+          NotificationService().activeConversationId = convId;
+          loadMessages();
+          _onSocketStatusChanged();
+        }
+      }
+      return;
+    }
 
-      if (eventType == 'new_message' && data['message'] != null) {
-        final incoming = Message.fromJson(
-          Map<String, dynamic>.from(data['message']),
-          _currentUserId!,
-        );
-        final clientMsgId = data['client_msg_id'] as String?;
+    if (_currentUserId == null) return;
 
-        setState(() {
-          if (!incoming.isMe) {
-            _isOtherTyping = false;
-          }
-          if (clientMsgId != null) {
-            final pendingIdx = messages.indexWhere(
-              (m) => m.clientMsgId == clientMsgId,
-            );
-            if (pendingIdx != -1) {
-              messages[pendingIdx] = incoming;
-              return;
-            }
-          }
-          if (incoming.id != null &&
-              messages.any((m) => m.id == incoming.id)) {
+    if (type == 'new_message' && event['message'] != null) {
+      final msgMap = Map<String, dynamic>.from(event['message']);
+      if (msgMap['conversation_id'] != _conversationId) return;
+
+      final incoming = Message.fromJson(msgMap, _currentUserId!);
+      final clientMsgId =
+          (event['client_msg_id'] as String?) ?? incoming.clientMsgId;
+      if (clientMsgId != null) {
+        _pendingAckTimers.remove(clientMsgId)?.cancel();
+      }
+      _lastSyncAt = DateTime.now().toUtc();
+
+      setState(() {
+        if (!incoming.isMe) {
+          _isOtherTyping = false;
+        }
+        if (clientMsgId != null) {
+          final pendingIdx = messages.indexWhere(
+            (m) => m.clientMsgId == clientMsgId,
+          );
+          if (pendingIdx != -1) {
+            messages[pendingIdx] = incoming;
             return;
           }
-          messages.add(incoming);
-        });
-        _scrollToBottom();
-        if (!incoming.isMe && incoming.id != null) {
-          _markAsRead(upToId: incoming.id);
         }
-      } else if (eventType == 'message_updated' && data['message'] != null) {
-        final updated = Message.fromJson(
-          Map<String, dynamic>.from(data['message']),
+        if (incoming.id != null && messages.any((m) => m.id == incoming.id)) {
+          return;
+        }
+        messages.add(incoming);
+      });
+      _scrollToBottom();
+      if (!incoming.isMe && incoming.id != null) {
+        _markAsRead(upToId: incoming.id);
+      }
+    } else if (type == 'message_updated' && event['message'] != null) {
+      final msgMap = Map<String, dynamic>.from(event['message']);
+      if (msgMap['conversation_id'] != _conversationId) return;
+      final updated = Message.fromJson(msgMap, _currentUserId!);
+      _lastSyncAt = DateTime.now().toUtc();
+      setState(() {
+        final idx = messages.indexWhere((m) => m.id == updated.id);
+        if (idx != -1) {
+          messages[idx] = updated;
+        }
+      });
+    } else if (type == 'message_deleted') {
+      if (event['conversation_id'] != _conversationId) return;
+      final deletedId = event['message_id'] as int?;
+      final scope = event['scope'] as String?;
+      if (deletedId == null) return;
+      _lastSyncAt = DateTime.now().toUtc();
+
+      if (scope == 'me') {
+        setState(() {
+          messages.removeWhere((m) => m.id == deletedId);
+        });
+      } else if (event['message'] != null) {
+        final deletedMsg = Message.fromJson(
+          Map<String, dynamic>.from(event['message']),
           _currentUserId!,
         );
         setState(() {
-          final idx = messages.indexWhere((m) => m.id == updated.id);
+          final idx = messages.indexWhere((m) => m.id == deletedId);
           if (idx != -1) {
-            messages[idx] = updated;
+            messages[idx] = deletedMsg;
           }
         });
-      } else if (eventType == 'message_deleted') {
-        final deletedId = data['message_id'] as int?;
-        final scope = data['scope'] as String?;
-        if (deletedId == null) return;
-
-        if (scope == 'me') {
-          setState(() {
-            messages.removeWhere((m) => m.id == deletedId);
-          });
-        } else if (data['message'] != null) {
-          final deletedMsg = Message.fromJson(
-            Map<String, dynamic>.from(data['message']),
-            _currentUserId!,
-          );
-          setState(() {
-            final idx = messages.indexWhere((m) => m.id == deletedId);
-            if (idx != -1) {
-              messages[idx] = deletedMsg;
-            }
-          });
-        } else {
-          setState(() {
-            messages.removeWhere((m) => m.id == deletedId);
-          });
-        }
-      } else if (eventType == 'typing') {
-        final uid = data['user_id'] as int?;
-        final isTyping = data['is_typing'] == true;
-        if (uid == null || uid == _currentUserId) return;
-        _otherTypingClearTimer?.cancel();
+      } else {
         setState(() {
-          _isOtherTyping = isTyping;
+          messages.removeWhere((m) => m.id == deletedId);
         });
-        if (isTyping) {
-          _otherTypingClearTimer = Timer(const Duration(seconds: 4), () {
-            if (mounted && !_isDisposed) {
-              setState(() {
-                _isOtherTyping = false;
-              });
-            }
-          });
-        }
-      } else if (eventType == 'messages_read') {
-        final readerId = data['reader_id'] as int?;
-        final readId = data['last_read_message_id'] as int?;
-        if (readerId != null && readerId != _currentUserId && readId != null) {
-          setState(() {
-            if (_otherLastReadMessageId == null ||
-                readId > _otherLastReadMessageId!) {
-              _otherLastReadMessageId = readId;
-            }
-          });
-        }
-      } else if (eventType == 'error' && data['detail'] != null) {
-        final clientMsgId = data['client_msg_id'] as String?;
-        if (clientMsgId != null) {
-          setState(() {
-            messages.removeWhere((m) => m.clientMsgId == clientMsgId);
-          });
-        }
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(data['detail'].toString())),
-        );
       }
-    } catch (e) {
-      debugPrint("WebSocket parse error: $e");
+    } else if (type == 'typing') {
+      if (event['conversation_id'] != _conversationId) return;
+      final uid = event['user_id'] as int?;
+      final isTyping = event['is_typing'] == true;
+      if (uid == null || uid == _currentUserId) return;
+      _otherTypingClearTimer?.cancel();
+      setState(() {
+        _isOtherTyping = isTyping;
+      });
+      if (isTyping) {
+        _otherTypingClearTimer = Timer(const Duration(seconds: 4), () {
+          if (mounted && !_isDisposed) {
+            setState(() {
+              _isOtherTyping = false;
+            });
+          }
+        });
+      }
+    } else if (type == 'messages_read') {
+      if (event['conversation_id'] != _conversationId) return;
+      final readerId = event['reader_id'] as int?;
+      final readId = event['last_read_message_id'] as int?;
+      if (readerId != null && readerId != _currentUserId && readId != null) {
+        setState(() {
+          if (_otherLastReadMessageId == null ||
+              readId > _otherLastReadMessageId!) {
+            _otherLastReadMessageId = readId;
+          }
+        });
+      }
+    } else if (type == 'error' && event['detail'] != null) {
+      if (event['conversation_id'] != null &&
+          event['conversation_id'] != _conversationId) {
+        return;
+      }
+      final clientMsgId = event['client_msg_id'] as String?;
+      if (clientMsgId != null) {
+        _pendingAckTimers.remove(clientMsgId)?.cancel();
+        setState(() {
+          messages.removeWhere((m) => m.clientMsgId == clientMsgId);
+        });
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(event['detail'].toString())),
+      );
     }
   }
 
   void _onComposerChanged(String value) {
-    if (!_isConnected || _channel == null || _conversationId == null) return;
+    final convId = _conversationId;
+    if (!authRepo.isUserSocketConnected || convId == null) return;
     if (value.trim().isEmpty) {
       _sendTypingStop();
       return;
@@ -463,9 +579,10 @@ class _MessageScreenState extends State<MessageScreen>
         now.difference(_lastTypingSentAt!).inMilliseconds > 1500) {
       _isSendingTyping = true;
       _lastTypingSentAt = now;
-      try {
-        _channel!.sink.add(jsonEncode({"type": "typing_start"}));
-      } catch (_) {}
+      authRepo.sendUserSocketEvent({
+        "type": "typing_start",
+        "conversation_id": convId,
+      });
     }
 
     _typingStopTimer?.cancel();
@@ -476,54 +593,73 @@ class _MessageScreenState extends State<MessageScreen>
     _typingStopTimer?.cancel();
     if (!_isSendingTyping) return;
     _isSendingTyping = false;
-    if (_isConnected && _channel != null) {
-      try {
-        _channel!.sink.add(jsonEncode({"type": "typing_stop"}));
-      } catch (_) {}
-    }
-  }
-
-  void _handleDisconnect() {
-    if (_isDisposed) return;
-    _cleanupWebSocket();
-    if (mounted) {
-      setState(() {
-        _isConnected = false;
+    final convId = _conversationId;
+    if (convId != null && authRepo.isUserSocketConnected) {
+      authRepo.sendUserSocketEvent({
+        "type": "typing_stop",
+        "conversation_id": convId,
       });
     }
-    _scheduleReconnect();
-  }
-
-  void _scheduleReconnect() {
-    if (_isDisposed || _conversationId == null) return;
-    _reconnectTimer?.cancel();
-    _reconnectAttempts++;
-    final delaySeconds = (_reconnectAttempts * 2).clamp(2, 15);
-    _reconnectTimer = Timer(Duration(seconds: delaySeconds), () {
-      if (!_isDisposed && !_isConnected) {
-        _connectWebSocket();
-      }
-    });
   }
 
   void _startFallbackSyncTimer() {
     _fallbackSyncTimer?.cancel();
-    _fallbackSyncTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (!_isDisposed && !_isConnected && _conversationId != null) {
+    _fallbackSyncTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (!_isDisposed &&
+          !authRepo.isUserSocketConnected &&
+          _conversationId != null) {
         _syncMissedMessages();
       }
     });
   }
 
-  void _cleanupWebSocket() {
-    _pingTimer?.cancel();
-    _pingTimer = null;
-    _wsSubscription?.cancel();
-    _wsSubscription = null;
+  Future<void> _sendViaRestFallback(
+    int convId,
+    String content,
+    String clientMsgId,
+    int uid,
+  ) async {
+    if (_isDisposed || !messages.any((m) => m.clientMsgId == clientMsgId && m.isPending)) {
+      return;
+    }
     try {
-      _channel?.sink.close();
-    } catch (_) {}
-    _channel = null;
+      final savedJson = await authRepo.sendMessage(
+        convId,
+        content,
+        clientMsgId: clientMsgId,
+      );
+      if (!mounted || _isDisposed) return;
+      final confirmed = Message.fromJson(savedJson, uid);
+      _lastSyncAt = DateTime.now().toUtc();
+      setState(() {
+        final idx = messages.indexWhere((m) => m.clientMsgId == clientMsgId);
+        if (idx != -1) {
+          messages[idx] = confirmed;
+        } else if (!messages.any((m) => m.id == confirmed.id)) {
+          messages.add(confirmed);
+        }
+      });
+    } on DioException catch (e) {
+      if (!mounted || _isDisposed) return;
+      setState(() {
+        messages.removeWhere((m) => m.clientMsgId == clientMsgId);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            authRepo.extractErrorMessage(e, fallback: "Failed to send message"),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!mounted || _isDisposed) return;
+      setState(() {
+        messages.removeWhere((m) => m.clientMsgId == clientMsgId);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Failed to send message")),
+      );
+    }
   }
 
   Future<void> handleSendMessage() async {
@@ -568,6 +704,8 @@ class _MessageScreenState extends State<MessageScreen>
           Map<String, dynamic>.from(res['message']),
           uid,
         );
+        _didMutateOutsideWs = true;
+        _lastSyncAt = DateTime.now().toUtc();
         setState(() {
           _conversationId = newConvId;
           final idx = messages.indexWhere((m) => m.clientMsgId == clientMsgId);
@@ -576,8 +714,7 @@ class _MessageScreenState extends State<MessageScreen>
           }
         });
         NotificationService().activeConversationId = newConvId;
-        await _connectWebSocket();
-        _startFallbackSyncTimer();
+        _onSocketStatusChanged();
       } on DioException catch (e) {
         if (!mounted || _isDisposed) return;
         setState(() {
@@ -602,58 +739,21 @@ class _MessageScreenState extends State<MessageScreen>
       return;
     }
 
-    if (_isConnected && _channel != null) {
-      try {
-        _channel!.sink.add(
-          jsonEncode({
-            "type": "send_message",
-            "content": content,
-            "client_msg_id": clientMsgId,
-          }),
-        );
-        return;
-      } catch (e) {
-        debugPrint("WS send failed, falling back to REST: $e");
-      }
+    final convId = _conversationId!;
+    if (authRepo.sendUserSocketEvent({
+      "type": "send_message",
+      "conversation_id": convId,
+      "content": content,
+      "client_msg_id": clientMsgId,
+    })) {
+      _pendingAckTimers[clientMsgId] = Timer(const Duration(seconds: 6), () {
+        _pendingAckTimers.remove(clientMsgId);
+        _sendViaRestFallback(convId, content, clientMsgId, uid);
+      });
+      return;
     }
 
-    try {
-      final savedJson = await authRepo.sendMessage(
-        _conversationId!,
-        content,
-        clientMsgId: clientMsgId,
-      );
-      if (!mounted || _isDisposed) return;
-      final confirmed = Message.fromJson(savedJson, uid);
-      setState(() {
-        final idx = messages.indexWhere((m) => m.clientMsgId == clientMsgId);
-        if (idx != -1) {
-          messages[idx] = confirmed;
-        } else if (!messages.any((m) => m.id == confirmed.id)) {
-          messages.add(confirmed);
-        }
-      });
-    } on DioException catch (e) {
-      if (!mounted || _isDisposed) return;
-      setState(() {
-        messages.removeWhere((m) => m.clientMsgId == clientMsgId);
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            authRepo.extractErrorMessage(e, fallback: "Failed to send message"),
-          ),
-        ),
-      );
-    } catch (_) {
-      if (!mounted || _isDisposed) return;
-      setState(() {
-        messages.removeWhere((m) => m.clientMsgId == clientMsgId);
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Failed to send message")),
-      );
-    }
+    await _sendViaRestFallback(convId, content, clientMsgId, uid);
   }
 
   Future<void> _handleEditMessage(Message currentMessage, String newText) async {
@@ -733,6 +833,9 @@ class _MessageScreenState extends State<MessageScreen>
     if (convId == null || currentMessage.id == null) return;
     try {
       await authRepo.deleteMessage(convId, currentMessage.id!, scope: scope);
+      if (scope == 'me') {
+        _didMutateOutsideWs = true;
+      }
       if (!mounted || _isDisposed) return;
       setState(() {
         if (scope == 'me') {
@@ -780,6 +883,7 @@ class _MessageScreenState extends State<MessageScreen>
         await authRepo.blockUser(target.id);
       }
       final updated = await authRepo.getUserById(target.id);
+      _didMutateOutsideWs = true;
       if (!mounted || _isDisposed) return;
       setState(() {
         _otherUser = updated;
@@ -864,13 +968,17 @@ class _MessageScreenState extends State<MessageScreen>
       NotificationService().activeConversationId = null;
     }
     _sendTypingStop();
+    authRepo.userSocketConnected.removeListener(_onSocketStatusChanged);
     WidgetsBinding.instance.removeObserver(this);
     _userEventSub?.cancel();
-    _reconnectTimer?.cancel();
     _fallbackSyncTimer?.cancel();
     _typingStopTimer?.cancel();
     _otherTypingClearTimer?.cancel();
-    _cleanupWebSocket();
+    for (final timer in _pendingAckTimers.values) {
+      timer.cancel();
+    }
+    _pendingAckTimers.clear();
+    _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _inputFocusNode.dispose();
     messagecontroller.dispose();
@@ -908,7 +1016,7 @@ class _MessageScreenState extends State<MessageScreen>
           icon: const Icon(Icons.arrow_back_outlined),
           onPressed: () {
             FocusManager.instance.primaryFocus?.unfocus();
-            Navigator.pop(context);
+            Navigator.pop(context, _didMutateOutsideWs);
           },
         ),
         title: GestureDetector(
@@ -1018,6 +1126,11 @@ class _MessageScreenState extends State<MessageScreen>
                                           _otherLastReadMessageId!;
 
                                   return MessageBubble(
+                                    key: ValueKey(
+                                      currentMessage.id ??
+                                          currentMessage.clientMsgId ??
+                                          index,
+                                    ),
                                     message: currentMessage,
                                     isRead: isRead,
                                     onDelete: () =>

@@ -1,5 +1,8 @@
+import asyncio
+from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from ..core.database import get_db
 from ..core.security import get_current_user
@@ -25,6 +28,9 @@ router = APIRouter(prefix="/conversations", tags=["Messages"])
 def get_messages_api(
     conversation_id: int,
     after_id: int | None = Query(default=None),
+    before_id: int | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=200),
+    updated_since: datetime | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
 ):
@@ -33,6 +39,9 @@ def get_messages_api(
         current_user.id,
         db,
         after_id=after_id,
+        before_id=before_id,
+        limit=limit,
+        updated_since=updated_since,
     )
     if messages is None:
         raise HTTPException(
@@ -42,6 +51,31 @@ def get_messages_api(
     return [serialize_message(message) for message in messages]
 
 
+def _send_message_sync(
+    conversation_id: int,
+    sender_id: int,
+    content: str,
+    db: Session,
+) -> tuple[dict | None, str | None, list[int], dict[int, int]]:
+    message = send_message(conversation_id, sender_id, content, db)
+    if message is None:
+        return None, "NOT_MEMBER", [], {}
+    if isinstance(message, str):
+        return None, message, [], {}
+
+    serialized = serialize_message(message)
+    member_ids = get_conversation_member_ids(conversation_id, db)
+    unread_by_user = {
+        uid: (
+            0
+            if uid == sender_id
+            else get_unread_count(conversation_id, uid, db)
+        )
+        for uid in member_ids
+    }
+    return serialized, None, member_ids, unread_by_user
+
+
 @router.post("/{conversation_id}/messages")
 async def send_message_api(
     conversation_id: int,
@@ -49,46 +83,69 @@ async def send_message_api(
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
 ):
-    message = send_message(
+    sender_id = current_user.id
+    sender_name = current_user.full_name
+    sender_avatar = current_user.avatar_url
+
+    serialized, err, member_ids, unread_by_user = await run_in_threadpool(
+        _send_message_sync,
         conversation_id,
-        current_user.id,
+        sender_id,
         payload.content,
         db,
     )
-    if message is None:
+    if err == "NOT_MEMBER":
         raise HTTPException(
             status_code=403,
             detail="You are not a member of this conversation",
         )
-    if message == "BLOCKED":
+    if err == "BLOCKED":
         raise HTTPException(
             status_code=403,
             detail="You cannot send messages to this user",
         )
-    if message == "EMPTY":
+    if err == "EMPTY" or serialized is None:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
-    serialized = serialize_message(message)
     event_payload = {
         "type": "new_message",
         "message": serialized,
         "client_msg_id": payload.client_msg_id,
-        "sender_name": current_user.full_name,
-        "sender_avatar_url": current_user.avatar_url,
+        "sender_name": sender_name,
+        "sender_avatar_url": sender_avatar,
     }
-    await ws_manager.broadcast_to_conversation(conversation_id, event_payload)
-
-    for uid in get_conversation_member_ids(conversation_id, db):
-        unread = get_unread_count(conversation_id, uid, db)
-        await ws_manager.send_to_user(
-            uid,
-            {
-                **event_payload,
-                "unread_count": unread,
-            },
-        )
+    await asyncio.gather(
+        ws_manager.broadcast_to_conversation(conversation_id, event_payload),
+        *(
+            ws_manager.send_to_user(
+                uid,
+                {**event_payload, "unread_count": unread_by_user.get(uid, 0)},
+            )
+            for uid in member_ids
+        ),
+        return_exceptions=True,
+    )
 
     return serialized
+
+
+def _update_message_sync(
+    conversation_id: int,
+    message_id: int,
+    sender_id: int,
+    content: str,
+    db: Session,
+) -> tuple[dict | None, str | None, list[int]]:
+    updated, err = update_message(
+        conversation_id, message_id, sender_id, content, db
+    )
+    if err or updated is None:
+        return None, err, []
+    return (
+        serialize_message(updated),
+        None,
+        get_conversation_member_ids(conversation_id, db),
+    )
 
 
 @router.patch("/{conversation_id}/messages/{message_id}")
@@ -99,7 +156,8 @@ async def update_message_api(
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
 ):
-    updated, err = update_message(
+    serialized, err, member_ids = await run_in_threadpool(
+        _update_message_sync,
         conversation_id,
         message_id,
         current_user.id,
@@ -120,18 +178,40 @@ async def update_message_api(
         raise HTTPException(
             status_code=400, detail="Cannot edit a deleted message"
         )
-    if err == "EMPTY":
+    if err == "EMPTY" or serialized is None:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
-    serialized = serialize_message(updated)
     event_payload = {
         "type": "message_updated",
         "message": serialized,
     }
-    await ws_manager.broadcast_to_conversation(conversation_id, event_payload)
-    for uid in get_conversation_member_ids(conversation_id, db):
-        await ws_manager.send_to_user(uid, event_payload)
+    await asyncio.gather(
+        ws_manager.broadcast_to_conversation(conversation_id, event_payload),
+        *(ws_manager.send_to_user(uid, event_payload) for uid in member_ids),
+        return_exceptions=True,
+    )
     return serialized
+
+
+def _delete_message_sync(
+    conversation_id: int,
+    message_id: int,
+    user_id: int,
+    scope: str,
+    db: Session,
+) -> tuple[dict | None, str | None, list[int]]:
+    msg, err = delete_message(
+        conversation_id, message_id, user_id, db, scope=scope
+    )
+    if err or msg is None:
+        return None, err, []
+    if scope == "me":
+        return None, None, []
+    return (
+        serialize_message(msg),
+        None,
+        get_conversation_member_ids(conversation_id, db),
+    )
 
 
 @router.delete("/{conversation_id}/messages/{message_id}")
@@ -142,12 +222,13 @@ async def delete_message_api(
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
 ):
-    msg, err = delete_message(
+    serialized, err, member_ids = await run_in_threadpool(
+        _delete_message_sync,
         conversation_id,
         message_id,
         current_user.id,
+        scope,
         db,
-        scope=scope,
     )
     if err == "NOT_MEMBER":
         raise HTTPException(
@@ -179,7 +260,6 @@ async def delete_message_api(
             },
         )
     else:
-        serialized = serialize_message(msg)
         event_payload = {
             "type": "message_deleted",
             "scope": "everyone",
@@ -187,10 +267,15 @@ async def delete_message_api(
             "message_id": message_id,
             "message": serialized,
         }
-        await ws_manager.broadcast_to_conversation(
-            conversation_id, event_payload
+        await asyncio.gather(
+            ws_manager.broadcast_to_conversation(
+                conversation_id, event_payload
+            ),
+            *(
+                ws_manager.send_to_user(uid, event_payload)
+                for uid in member_ids
+            ),
+            return_exceptions=True,
         )
-        for uid in get_conversation_member_ids(conversation_id, db):
-            await ws_manager.send_to_user(uid, event_payload)
 
     return {"deleted": True, "scope": scope, "message_id": message_id}

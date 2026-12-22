@@ -6,6 +6,7 @@ import urllib.request
 import uuid
 
 from fastapi import HTTPException, UploadFile, status
+from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger(__name__)
 
@@ -54,40 +55,9 @@ def _ensure_supabase_bucket(url: str, key: str, bucket: str) -> None:
         pass
 
 
-async def save_avatar_file(user_id: int, file: UploadFile) -> str:
-    content_type = (file.content_type or "").lower()
-    ext = ALLOWED_CONTENT_TYPES.get(content_type)
-    if ext is None:
-        filename = (file.filename or "").lower()
-        for candidate in (".jpg", ".jpeg", ".png", ".webp"):
-            if filename.endswith(candidate):
-                ext = ".jpg" if candidate == ".jpeg" else candidate
-                content_type = (
-                    "image/jpeg"
-                    if ext == ".jpg"
-                    else f"image/{ext.lstrip('.')}"
-                )
-                break
-    if ext is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unsupported image format. Use JPG, PNG, or WebP.",
-        )
-
-    data = await file.read()
-    if not data:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Empty image file.",
-        )
-    if len(data) > MAX_AVATAR_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Profile photo must be 5 MB or smaller.",
-        )
-
-    object_name = f"user_{user_id}_{uuid.uuid4().hex}{ext}"
-
+def _save_avatar_sync(
+    object_name: str, content_type: str, data: bytes
+) -> str:
     supa = _supabase_config()
     if supa is not None:
         url, key, bucket = supa
@@ -124,6 +94,44 @@ async def save_avatar_file(user_id: int, file: UploadFile) -> str:
     target_path = UPLOAD_DIR / object_name
     target_path.write_bytes(data)
     return f"/uploads/avatars/{object_name}"
+
+
+async def save_avatar_file(user_id: int, file: UploadFile) -> str:
+    content_type = (file.content_type or "").lower()
+    ext = ALLOWED_CONTENT_TYPES.get(content_type)
+    if ext is None:
+        filename = (file.filename or "").lower()
+        for candidate in (".jpg", ".jpeg", ".png", ".webp"):
+            if filename.endswith(candidate):
+                ext = ".jpg" if candidate == ".jpeg" else candidate
+                content_type = (
+                    "image/jpeg"
+                    if ext == ".jpg"
+                    else f"image/{ext.lstrip('.')}"
+                )
+                break
+    if ext is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported image format. Use JPG, PNG, or WebP.",
+        )
+
+    data = await file.read()
+    if not data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Empty image file.",
+        )
+    if len(data) > MAX_AVATAR_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Profile photo must be 5 MB or smaller.",
+        )
+
+    object_name = f"user_{user_id}_{uuid.uuid4().hex}{ext}"
+    return await run_in_threadpool(
+        _save_avatar_sync, object_name, content_type, data
+    )
 
 
 def delete_avatar_file(avatar_url: str | None) -> None:

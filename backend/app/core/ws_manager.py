@@ -1,5 +1,8 @@
+import asyncio
 from collections import defaultdict
 from fastapi import WebSocket
+
+WS_SEND_TIMEOUT_SECONDS = 3.0
 
 
 class ConnectionManager:
@@ -9,14 +12,27 @@ class ConnectionManager:
         self._rooms: dict[int, dict[int, set[WebSocket]]] = defaultdict(
             lambda: defaultdict(set)
         )
+        self._room_socket_counts: dict[int, int] = defaultdict(int)
         self._user_sockets: dict[int, set[WebSocket]] = defaultdict(set)
+
+    async def _send_safe(self, ws: WebSocket, payload: dict) -> bool:
+        try:
+            await asyncio.wait_for(
+                ws.send_json(payload), timeout=WS_SEND_TIMEOUT_SECONDS
+            )
+            return True
+        except Exception:
+            return False
 
     # ---- Room Connections (/ws/conversations/{id}) ----
     async def connect(
         self, conversation_id: int, user_id: int, websocket: WebSocket
     ) -> None:
         await websocket.accept()
-        self._rooms[conversation_id][user_id].add(websocket)
+        sockets = self._rooms[conversation_id][user_id]
+        if websocket not in sockets:
+            sockets.add(websocket)
+            self._room_socket_counts[user_id] += 1
 
     def disconnect(
         self, conversation_id: int, user_id: int, websocket: WebSocket
@@ -24,8 +40,13 @@ class ConnectionManager:
         users_map = self._rooms.get(conversation_id)
         if users_map:
             sockets = users_map.get(user_id)
-            if sockets:
+            if sockets and websocket in sockets:
                 sockets.discard(websocket)
+                next_count = self._room_socket_counts.get(user_id, 0) - 1
+                if next_count > 0:
+                    self._room_socket_counts[user_id] = next_count
+                else:
+                    self._room_socket_counts.pop(user_id, None)
                 if not sockets:
                     users_map.pop(user_id, None)
             if not users_map:
@@ -42,18 +63,28 @@ class ConnectionManager:
         if not users_map:
             return
 
-        dead_sockets: list[tuple[int, WebSocket]] = []
-        for uid, sockets in list(users_map.items()):
-            if exclude_user_id is not None and uid == exclude_user_id:
-                continue
-            for ws in list(sockets):
-                try:
-                    await ws.send_json(payload)
-                except Exception:
-                    dead_sockets.append((uid, ws))
+        targets: list[tuple[int, WebSocket]] = [
+            (uid, ws)
+            for uid, sockets in list(users_map.items())
+            if exclude_user_id is None or uid != exclude_user_id
+            for ws in list(sockets)
+        ]
+        if not targets:
+            return
 
-        for uid, ws in dead_sockets:
-            self.disconnect(conversation_id, uid, ws)
+        if len(targets) == 1:
+            uid, ws = targets[0]
+            if not await self._send_safe(ws, payload):
+                self.disconnect(conversation_id, uid, ws)
+            return
+
+        results = await asyncio.gather(
+            *(self._send_safe(ws, payload) for _, ws in targets),
+            return_exceptions=True,
+        )
+        for (uid, ws), ok in zip(targets, results):
+            if ok is not True:
+                self.disconnect(conversation_id, uid, ws)
 
     def get_room_user_ids(self, conversation_id: int) -> list[int]:
         users_map = self._rooms.get(conversation_id)
@@ -77,31 +108,31 @@ class ConnectionManager:
         return not self.is_user_online(user_id)
 
     def is_user_online(self, user_id: int) -> bool:
-        if self._user_sockets.get(user_id):
-            return True
-        for users_map in self._rooms.values():
-            if users_map.get(user_id):
-                return True
-        return False
+        return bool(self._user_sockets.get(user_id)) or (
+            self._room_socket_counts.get(user_id, 0) > 0
+        )
 
     def get_connected_user_ids(self) -> list[int]:
         ids = set(self._user_sockets.keys())
-        for users_map in self._rooms.values():
-            ids.update(users_map.keys())
+        ids.update(self._room_socket_counts.keys())
         return list(ids)
 
     async def send_to_user(self, user_id: int, payload: dict) -> None:
-        sockets = self._user_sockets.get(user_id)
+        sockets = list(self._user_sockets.get(user_id) or ())
         if not sockets:
             return
-        dead: list[WebSocket] = []
-        for ws in list(sockets):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.disconnect_user(user_id, ws)
+        if len(sockets) == 1:
+            if not await self._send_safe(sockets[0], payload):
+                self.disconnect_user(user_id, sockets[0])
+            return
+
+        results = await asyncio.gather(
+            *(self._send_safe(ws, payload) for ws in sockets),
+            return_exceptions=True,
+        )
+        for ws, ok in zip(sockets, results):
+            if ok is not True:
+                self.disconnect_user(user_id, ws)
 
 
 ws_manager = ConnectionManager()

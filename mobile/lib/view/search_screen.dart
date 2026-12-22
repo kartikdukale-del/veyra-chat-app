@@ -45,7 +45,7 @@ class _SearchScreenState extends State<SearchScreen> {
           : user;
       final otherReadId = res['other_last_read_message_id'] as int?;
 
-      Navigator.push(
+      final changed = await Navigator.push<bool>(
         context,
         MaterialPageRoute(
           builder: (context) => MessageScreen(
@@ -56,6 +56,9 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
         ),
       );
+      if (mounted && canPopForRefresh() && changed == true) {
+        Navigator.pop(context, true);
+      }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -63,6 +66,8 @@ class _SearchScreenState extends State<SearchScreen> {
       );
     }
   }
+
+  bool canPopForRefresh() => Navigator.canPop(context);
 
   @override
   Widget build(BuildContext context) {
@@ -116,9 +121,6 @@ class _SearchScreenState extends State<SearchScreen> {
                         child: CustomInput(
                           autofocus: false,
                           controller: searchController,
-                          onChanged: (value) {
-                            setState(() {});
-                          },
                           hintText: "Search users by name or username",
                           prefixicon: Icons.search_rounded,
                           prefixIconColor: AppColor.blue,
@@ -158,64 +160,72 @@ class _SearchScreenState extends State<SearchScreen> {
                         );
                       }
                       final allUsers = snapshot.data ?? [];
-                      final query = searchController.text.trim().toLowerCase();
+                      return ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: searchController,
+                        builder: (context, textValue, _) {
+                          final query = textValue.text.trim().toLowerCase();
 
-                      final filteredUsers = allUsers.where((user) {
-                        if (query.isEmpty) return true;
-                        final nameMatch =
-                            user.fullName.toLowerCase().contains(query);
-                        final usernameMatch =
-                            (user.username ?? '').toLowerCase().contains(query);
-                        return nameMatch || usernameMatch;
-                      }).toList();
+                          final filteredUsers = allUsers.where((user) {
+                            if (query.isEmpty) return true;
+                            final nameMatch =
+                                user.fullName.toLowerCase().contains(query);
+                            final usernameMatch = (user.username ?? '')
+                                .toLowerCase()
+                                .contains(query);
+                            return nameMatch || usernameMatch;
+                          }).toList();
 
-                      if (filteredUsers.isEmpty) {
-                        return Center(child: Text("No users found"));
-                      }
+                          if (filteredUsers.isEmpty) {
+                            return Center(child: Text("No users found"));
+                          }
 
-                      return RefreshIndicator(
-                        onRefresh: () async {
-                          setState(() {
-                            _usersFuture = authRepo.getAllUsers();
-                          });
-                          await _usersFuture;
+                          return RefreshIndicator(
+                            onRefresh: () async {
+                              setState(() {
+                                _usersFuture =
+                                    authRepo.getAllUsers(forceRefresh: true);
+                              });
+                              await _usersFuture;
+                            },
+                            child: ListView.builder(
+                              keyboardDismissBehavior:
+                                  ScrollViewKeyboardDismissBehavior.onDrag,
+                              itemCount: filteredUsers.length,
+                              itemBuilder: (context, index) {
+                                final user = filteredUsers[index];
+                                final subtitleText =
+                                    (user.username != null &&
+                                            user.username!.isNotEmpty)
+                                        ? '@${user.username}'
+                                        : user.about;
+
+                                return ListTile(
+                                  key: ValueKey(user.id),
+                                  onTap: () => _openConversationWithUser(user),
+                                  leading: UserAvatar(
+                                    avatarUrl: user.avatarUrl,
+                                    isOnline: user.isOnline,
+                                  ),
+                                  title: Text(user.fullName),
+                                  subtitle: Text(
+                                    subtitleText,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: AppColor.grey,
+                                      fontSize: 10,
+                                    ),
+                                  ),
+                                  trailing: TextButton(
+                                    onPressed: () =>
+                                        _openConversationWithUser(user),
+                                    child: Text("Message"),
+                                  ),
+                                );
+                              },
+                            ),
+                          );
                         },
-                        child: ListView.builder(
-                          keyboardDismissBehavior:
-                              ScrollViewKeyboardDismissBehavior.onDrag,
-                          itemCount: filteredUsers.length,
-                          itemBuilder: (context, index) {
-                            final user = filteredUsers[index];
-                            final subtitleText =
-                                (user.username != null &&
-                                        user.username!.isNotEmpty)
-                                    ? '@${user.username}'
-                                    : user.about;
-
-                            return ListTile(
-                              onTap: () => _openConversationWithUser(user),
-                              leading: UserAvatar(
-                                avatarUrl: user.avatarUrl,
-                                isOnline: user.isOnline,
-                              ),
-                              title: Text(user.fullName),
-                              subtitle: Text(
-                                subtitleText,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: AppColor.grey,
-                                  fontSize: 10,
-                                ),
-                              ),
-                              trailing: TextButton(
-                                onPressed: () =>
-                                    _openConversationWithUser(user),
-                                child: Text("Message"),
-                              ),
-                            );
-                          },
-                        ),
                       );
                     },
                   ),

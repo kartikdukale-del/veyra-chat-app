@@ -32,8 +32,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     userFuture = loadUser();
   }
 
-  Future<UserModel> loadUser() async {
-    final user = await _authRepo.getCurrent(forceRefresh: true);
+  Future<UserModel> loadUser({bool forceRefresh = false}) async {
+    final user = await _authRepo.getCurrent(forceRefresh: forceRefresh);
     nameController.text = user.fullName;
     usernameController.text = user.username ?? '';
     emailController.text = user.email;
@@ -358,7 +358,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               child: TextButton(
                 onPressed: () {
                   setState(() {
-                    userFuture = loadUser();
+                    userFuture = loadUser(forceRefresh: true);
                   });
                 },
                 child: const Text("Unable to load profile. Tap to retry"),

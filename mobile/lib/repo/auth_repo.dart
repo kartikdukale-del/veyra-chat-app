@@ -15,27 +15,41 @@ class AuthRepo {
   static final AuthRepo _instance = AuthRepo._internal();
   factory AuthRepo() => _instance;
 
-  static const String apiBaseUrl = "https://veyra-chat-app.onrender.com";
+  static const String apiBaseUrl = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: "https://veyra-chat-app.onrender.com",
+  );
 
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
-  final FlutterSecureStorage storage = const FlutterSecureStorage();
+  final FlutterSecureStorage storage = const FlutterSecureStorage(
+    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
+  );
   late final Dio dio;
   UserModel? _cachedUser;
   UserSettingsModel? _cachedSettings;
+  List<ConversationModel>? _cachedConversations;
+  DateTime? _conversationsFetchedAt;
+  List<UserModel>? _cachedUsers;
   bool _isRedirectingToLogin = false;
 
-  // Global user WebSocket (/ws/user) for presence, chat list updates & notifications
+  // Shared user WebSocket (/ws/user) for chat events, presence, unread & notifications
   WebSocketChannel? _userWsChannel;
   StreamSubscription? _userWsSub;
   Timer? _userWsPingTimer;
   Timer? _userWsReconnectTimer;
   bool _userWsConnected = false;
+  bool _isConnectingUserWs = false;
   bool _userWsShouldRun = false;
   int _userWsReconnectAttempts = 0;
+  DateTime? _lastWsActivityAt;
+  final ValueNotifier<bool> userSocketConnected = ValueNotifier<bool>(false);
   final StreamController<Map<String, dynamic>> _userEventController =
       StreamController<Map<String, dynamic>>.broadcast();
 
   Stream<Map<String, dynamic>> get userEvents => _userEventController.stream;
+  bool get isUserSocketConnected => _userWsConnected;
+  List<ConversationModel>? get cachedConversations => _cachedConversations;
+  List<UserModel>? get cachedUsers => _cachedUsers;
 
   String get wsBaseUrl {
     if (apiBaseUrl.startsWith("https://")) {
@@ -82,8 +96,7 @@ class AuthRepo {
             if (error.response?.statusCode == 401 && !isAuthEndpoint) {
               await disconnectUserSocket();
               await storage.delete(key: "access_token");
-              _cachedUser = null;
-              _cachedSettings = null;
+              _clearAllCaches();
               if (!_isRedirectingToLogin && navigatorKey.currentState != null) {
                 _isRedirectingToLogin = true;
                 navigatorKey.currentState!.pushAndRemoveUntil(
@@ -101,24 +114,71 @@ class AuthRepo {
       );
   }
 
+  void _clearAllCaches() {
+    _cachedUser = null;
+    _cachedSettings = null;
+    _cachedConversations = null;
+    _conversationsFetchedAt = null;
+    _cachedUsers = null;
+  }
+
+  void cacheConversations(List<ConversationModel> list) {
+    _cachedConversations = List<ConversationModel>.from(list);
+    _conversationsFetchedAt = DateTime.now();
+  }
+
+  bool isTokenLocallyExpired(String token) {
+    try {
+      final parts = token.split('.');
+      if (parts.length != 3) return true;
+      final normalized = base64Url.normalize(parts[1]);
+      final payload = jsonDecode(utf8.decode(base64Url.decode(normalized)));
+      if (payload is! Map || payload['exp'] == null) return false;
+      final expSeconds = (payload['exp'] as num).toInt();
+      final expiry = DateTime.fromMillisecondsSinceEpoch(
+        expSeconds * 1000,
+        isUtc: true,
+      );
+      return DateTime.now().toUtc().isAfter(
+        expiry.subtract(const Duration(seconds: 5)),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool sendUserSocketEvent(Map<String, dynamic> payload) {
+    if (!_userWsConnected || _userWsChannel == null) return false;
+    try {
+      _userWsChannel!.sink.add(jsonEncode(payload));
+      return true;
+    } catch (_) {
+      _scheduleUserSocketReconnect();
+      return false;
+    }
+  }
+
   Future<void> connectUserSocket() async {
     _userWsShouldRun = true;
-    if (_userWsConnected) return;
-
-    final token = await getToken();
-    if (token == null || token.isEmpty) return;
-
-    // Ensure cached user & settings exist so notifications can respect settings
-    try {
-      await getCurrent();
-      await getSettings();
-    } catch (_) {}
-
-    _cleanupUserSocket(keepIntent: true);
-    final wsUrl =
-        "$wsBaseUrl/ws/user?token=${Uri.encodeQueryComponent(token)}";
+    if (_userWsConnected || _isConnectingUserWs) return;
+    _isConnectingUserWs = true;
 
     try {
+      final token = await getToken();
+      if (token == null || token.isEmpty || !_userWsShouldRun) return;
+
+      // Warm user & settings cache in background without delaying WS handshake
+      if (_cachedUser == null) {
+        unawaited(getCurrent().catchError((_) => UserModel(id: 0, fullName: '', email: '')));
+      }
+      if (_cachedSettings == null) {
+        unawaited(getSettings().catchError((_) => UserSettingsModel()));
+      }
+
+      _cleanupUserSocket(keepIntent: true);
+      final wsUrl =
+          "$wsBaseUrl/ws/user?token=${Uri.encodeQueryComponent(token)}";
+
       final channel = WebSocketChannel.connect(Uri.parse(wsUrl));
       _userWsChannel = channel;
       await channel.ready;
@@ -127,20 +187,31 @@ class AuthRepo {
         return;
       }
 
+      final wasReconnect = _userWsReconnectAttempts > 0;
       _userWsConnected = true;
+      userSocketConnected.value = true;
       _userWsReconnectAttempts = 0;
+      _lastWsActivityAt = DateTime.now();
 
       _userWsPingTimer?.cancel();
       _userWsPingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-        if (_userWsConnected && _userWsChannel != null) {
-          try {
-            _userWsChannel!.sink.add(jsonEncode({"type": "ping"}));
-          } catch (_) {}
+        if (!_userWsConnected || _userWsChannel == null) return;
+        final lastAct = _lastWsActivityAt;
+        if (lastAct != null &&
+            DateTime.now().difference(lastAct).inSeconds >= 65) {
+          _scheduleUserSocketReconnect();
+          return;
+        }
+        try {
+          _userWsChannel!.sink.add(jsonEncode({"type": "ping"}));
+        } catch (_) {
+          _scheduleUserSocketReconnect();
         }
       });
 
       _userWsSub = channel.stream.listen(
         (raw) {
+          _lastWsActivityAt = DateTime.now();
           try {
             final event = Map<String, dynamic>.from(jsonDecode(raw.toString()));
             _userEventController.add(event);
@@ -151,8 +222,14 @@ class AuthRepo {
         onDone: () => _scheduleUserSocketReconnect(),
         cancelOnError: true,
       );
+
+      if (wasReconnect) {
+        _userEventController.add({"type": "_ws_connected"});
+      }
     } catch (_) {
       _scheduleUserSocketReconnect();
+    } finally {
+      _isConnectingUserWs = false;
     }
   }
 
@@ -187,7 +264,8 @@ class AuthRepo {
     if (!_userWsShouldRun) return;
     _userWsReconnectTimer?.cancel();
     _userWsReconnectAttempts++;
-    final delay = (_userWsReconnectAttempts * 2).clamp(2, 15);
+    final delay = (2 * (1 << (_userWsReconnectAttempts - 1).clamp(0, 4)))
+        .clamp(2, 30);
     _userWsReconnectTimer = Timer(Duration(seconds: delay), () {
       if (_userWsShouldRun && !_userWsConnected) {
         connectUserSocket();
@@ -200,6 +278,7 @@ class AuthRepo {
       _userWsShouldRun = false;
     }
     _userWsConnected = false;
+    userSocketConnected.value = false;
     _userWsPingTimer?.cancel();
     _userWsPingTimer = null;
     _userWsSub?.cancel();
@@ -230,8 +309,7 @@ class AuthRepo {
     );
     final token = response.data['access_token'];
     await storage.write(key: 'access_token', value: token);
-    _cachedUser = null;
-    _cachedSettings = null;
+    _clearAllCaches();
     return Map<String, dynamic>.from(response.data);
   }
 
@@ -276,8 +354,7 @@ class AuthRepo {
     if (token != null && token.toString().isNotEmpty) {
       await storage.write(key: 'access_token', value: token.toString());
     }
-    _cachedUser = null;
-    _cachedSettings = null;
+    _clearAllCaches();
     return data;
   }
 
@@ -417,11 +494,28 @@ class AuthRepo {
     return UserModel.fromJson(Map<String, dynamic>.from(response.data));
   }
 
-  Future<List<UserModel>> getAllUsers() async {
-    final response = await dio.get("/users/");
+  Future<List<UserModel>> getAllUsers({
+    bool forceRefresh = false,
+    String? query,
+    int? limit,
+    int? offset,
+  }) async {
+    final isFullFetch =
+        (query == null || query.isEmpty) && limit == null && offset == null;
+    if (isFullFetch && !forceRefresh && _cachedUsers != null) {
+      return _cachedUsers!;
+    }
+    final response = await dio.get(
+      "/users/",
+      queryParameters: {
+        if (query != null && query.isNotEmpty) "q": query,
+        "limit": ?limit,
+        "offset": ?offset,
+      },
+    );
     final List<dynamic> data = response.data;
 
-    return data
+    final list = data
         .map((user) => UserModel.fromJson(Map<String, dynamic>.from(user)))
         .where(
           (user) =>
@@ -429,6 +523,10 @@ class AuthRepo {
               user.fullName.trim().toLowerCase() != 'test user',
         )
         .toList();
+    if (isFullFetch) {
+      _cachedUsers = list;
+    }
+    return list;
   }
 
   Future<UserSettingsModel> getSettings({bool forceRefresh = false}) async {
@@ -450,13 +548,11 @@ class AuthRepo {
     bool? enterToSend,
   }) async {
     final payload = <String, dynamic>{
-      if (lastSeenVisibility != null)
-        'last_seen_visibility': lastSeenVisibility,
-      if (onlineVisibility != null) 'online_visibility': onlineVisibility,
-      if (notificationsEnabled != null)
-        'notifications_enabled': notificationsEnabled,
-      if (soundEnabled != null) 'sound_enabled': soundEnabled,
-      if (enterToSend != null) 'enter_to_send': enterToSend,
+      "last_seen_visibility": ?lastSeenVisibility,
+      "online_visibility": ?onlineVisibility,
+      "notifications_enabled": ?notificationsEnabled,
+      "sound_enabled": ?soundEnabled,
+      "enter_to_send": ?enterToSend,
     };
     final response = await dio.patch("/users/settings", data: payload);
     _cachedSettings = UserSettingsModel.fromJson(
@@ -491,15 +587,26 @@ class AuthRepo {
     );
   }
 
-  Future<List<ConversationModel>> getConversations() async {
+  Future<List<ConversationModel>> getConversations({
+    bool forceRefresh = true,
+  }) async {
+    final freshEnough =
+        _cachedConversations != null &&
+        _conversationsFetchedAt != null &&
+        DateTime.now().difference(_conversationsFetchedAt!).inSeconds < 10;
+    if (!forceRefresh && freshEnough) {
+      return _cachedConversations!;
+    }
     final response = await dio.get("/conversations/");
     final List<dynamic> data = response.data;
-    return data
+    final parsed = data
         .map(
           (item) =>
               ConversationModel.fromJson(Map<String, dynamic>.from(item)),
         )
         .toList();
+    cacheConversations(parsed);
+    return parsed;
   }
 
   Future<Map<String, dynamic>> findConversationWith(int targetUserId) async {
@@ -525,7 +632,7 @@ class AuthRepo {
       data: {
         "target_user_id": targetUserId,
         "content": content,
-        if (clientMsgId != null) "client_msg_id": clientMsgId,
+        "client_msg_id": ?clientMsgId,
       },
     );
     return Map<String, dynamic>.from(response.data);
@@ -538,7 +645,7 @@ class AuthRepo {
     await dio.post(
       "/conversations/$conversationId/read",
       data: {
-        if (lastMessageId != null) "last_message_id": lastMessageId,
+        "last_message_id": ?lastMessageId,
       },
     );
   }
@@ -552,7 +659,7 @@ class AuthRepo {
       "/conversations/$conversationId/messages",
       data: {
         "content": content,
-        if (clientMsgId != null) "client_msg_id": clientMsgId,
+        "client_msg_id": ?clientMsgId,
       },
     );
     return Map<String, dynamic>.from(response.data);
@@ -561,10 +668,20 @@ class AuthRepo {
   Future<List<dynamic>> getMessages(
     int conversationId, {
     int? afterId,
+    int? beforeId,
+    int? limit,
+    DateTime? updatedSince,
   }) async {
+    final query = <String, dynamic>{
+      "after_id": ?afterId,
+      "before_id": ?beforeId,
+      "limit": ?limit,
+      if (updatedSince != null)
+        "updated_since": updatedSince.toUtc().toIso8601String(),
+    };
     final response = await dio.get(
       "/conversations/$conversationId/messages",
-      queryParameters: afterId != null ? {"after_id": afterId} : null,
+      queryParameters: query.isEmpty ? null : query,
     );
     return response.data;
   }
@@ -595,8 +712,7 @@ class AuthRepo {
   Future<void> logout() async {
     await disconnectUserSocket();
     await NotificationService().cancelAll();
-    _cachedUser = null;
-    _cachedSettings = null;
+    _clearAllCaches();
     await storage.delete(key: "access_token");
   }
 }

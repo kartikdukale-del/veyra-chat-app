@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:app/const/custom_navigation.dart';
 import 'package:app/repo/auth_repo.dart';
 import 'package:app/repo/notification_service.dart';
@@ -12,6 +11,14 @@ class RoutingBottomnavigation extends StatefulWidget {
   final int initialIndex;
   const RoutingBottomnavigation({super.key, this.initialIndex = 0});
 
+  static bool switchTab(BuildContext context, int index) {
+    final state =
+        context.findAncestorStateOfType<_RoutingBottomnavigationState>();
+    if (state == null) return false;
+    state.setTabIndex(index);
+    return true;
+  }
+
   @override
   State<RoutingBottomnavigation> createState() =>
       _RoutingBottomnavigationState();
@@ -21,7 +28,6 @@ class _RoutingBottomnavigationState extends State<RoutingBottomnavigation>
     with WidgetsBindingObserver {
   final AuthRepo _authRepo = AuthRepo();
   late int currentIndex;
-  StreamSubscription? _eventSub;
 
   final List<Widget> screens = const [
     ChatScreen(),
@@ -39,6 +45,14 @@ class _RoutingBottomnavigationState extends State<RoutingBottomnavigation>
     _authRepo.connectUserSocket();
   }
 
+  void setTabIndex(int index) {
+    if (!mounted || index == currentIndex) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      currentIndex = index;
+    });
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
@@ -51,7 +65,6 @@ class _RoutingBottomnavigationState extends State<RoutingBottomnavigation>
 
   @override
   void dispose() {
-    _eventSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -59,7 +72,10 @@ class _RoutingBottomnavigationState extends State<RoutingBottomnavigation>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: screens[currentIndex],
+      body: IndexedStack(
+        index: currentIndex,
+        children: screens,
+      ),
       bottomNavigationBar: Container(
         decoration: const BoxDecoration(
           border: Border(
@@ -71,12 +87,7 @@ class _RoutingBottomnavigationState extends State<RoutingBottomnavigation>
         ),
         child: CustomNavigation(
           currentIndex: currentIndex,
-          onTap: (index) {
-            FocusManager.instance.primaryFocus?.unfocus();
-            setState(() {
-              currentIndex = index;
-            });
-          },
+          onTap: setTabIndex,
         ),
       ),
     );

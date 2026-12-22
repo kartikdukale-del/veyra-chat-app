@@ -31,27 +31,44 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    final cached = authRepo.cachedConversations;
+    if (cached != null) {
+      _conversations = List<ConversationModel>.from(cached);
+      _isLoading = false;
+    }
     _loadInitial();
     _eventSub = authRepo.userEvents.listen(_handleUserEvent);
   }
 
   Future<void> _loadInitial() async {
     try {
-      final me = await authRepo.getCurrent();
-      _currentUserId = me.id;
-      await _refreshConversations();
+      final results = await Future.wait([
+        authRepo.getCurrent(),
+        authRepo.getConversations(forceRefresh: true),
+      ]);
+      final me = results[0] as dynamic;
+      final list = results[1] as List<ConversationModel>;
+      _currentUserId = me.id as int?;
+      if (!mounted) return;
+      setState(() {
+        _conversations = list;
+        _isLoading = false;
+        _errorMessage = null;
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = 'Unable to load conversations. Tap to retry';
+        if (_conversations.isEmpty) {
+          _errorMessage = 'Unable to load conversations. Tap to retry';
+        }
       });
     }
   }
 
   Future<void> _refreshConversations() async {
     try {
-      final list = await authRepo.getConversations();
+      final list = await authRepo.getConversations(forceRefresh: true);
       if (!mounted) return;
       setState(() {
         _conversations = list;
@@ -105,16 +122,20 @@ class _ChatScreenState extends State<ChatScreen> {
         _conversations.insert(0, updated);
         _typingConversations.remove(convId);
       });
+      authRepo.cacheConversations(_conversations);
+    } else if (type == '_ws_connected') {
+      _refreshConversations();
     } else if (type == 'unread_update') {
       final convId = event['conversation_id'] as int?;
       final unreadCount = (event['unread_count'] as int?) ?? 0;
       if (convId == null) return;
       final idx = _conversations.indexWhere((c) => c.conversationId == convId);
-      if (idx != -1) {
+      if (idx != -1 && _conversations[idx].unreadCount != unreadCount) {
         setState(() {
           _conversations[idx] =
               _conversations[idx].copyWith(unreadCount: unreadCount);
         });
+        authRepo.cacheConversations(_conversations);
       }
     } else if (type == 'messages_read') {
       final convId = event['conversation_id'] as int?;
@@ -128,8 +149,51 @@ class _ChatScreenState extends State<ChatScreen> {
             otherLastReadMessageId: readId,
           );
         });
+        authRepo.cacheConversations(_conversations);
       }
-    } else if (type == 'message_deleted' || type == 'message_updated') {
+    } else if (type == 'message_updated') {
+      final msgRaw = event['message'];
+      if (msgRaw == null) return;
+      final msg = Map<String, dynamic>.from(msgRaw);
+      final convId = msg['conversation_id'] as int?;
+      if (convId == null) return;
+      final idx = _conversations.indexWhere((c) => c.conversationId == convId);
+      if (idx == -1) return;
+      final msgCreated = msg['created_at'] != null
+          ? DateTime.tryParse(msg['created_at'].toString())?.toLocal()
+          : null;
+      final existingAt = _conversations[idx].lastMessageAt;
+      if (msgCreated != null && existingAt != null && msgCreated == existingAt) {
+        setState(() {
+          _conversations[idx] = _conversations[idx].copyWith(
+            lastMessage: (msg['content'] ?? '').toString(),
+          );
+        });
+        authRepo.cacheConversations(_conversations);
+      }
+    } else if (type == 'message_deleted') {
+      final scope = event['scope'] as String?;
+      final convId = event['conversation_id'] as int?;
+      if (scope == 'everyone' && event['message'] != null && convId != null) {
+        final msg = Map<String, dynamic>.from(event['message']);
+        final idx = _conversations.indexWhere((c) => c.conversationId == convId);
+        final msgCreated = msg['created_at'] != null
+            ? DateTime.tryParse(msg['created_at'].toString())?.toLocal()
+            : null;
+        if (idx != -1 &&
+            msgCreated != null &&
+            _conversations[idx].lastMessageAt == msgCreated) {
+          setState(() {
+            _conversations[idx] = _conversations[idx].copyWith(
+              lastMessage: 'This message was deleted',
+              lastMessageIsDeleted: true,
+            );
+          });
+          authRepo.cacheConversations(_conversations);
+          return;
+        }
+        return;
+      }
       _refreshConversations();
     } else if (type == 'presence_update') {
       final uid = event['user_id'] as int?;
@@ -156,6 +220,7 @@ class _ChatScreenState extends State<ChatScreen> {
         setState(() {
           _conversations = next;
         });
+        authRepo.cacheConversations(next);
       }
     } else if (type == 'typing') {
       final convId = event['conversation_id'] as int?;
@@ -226,13 +291,13 @@ class _ChatScreenState extends State<ChatScreen> {
                           backgroundColor: AppColor.buttonBack,
                         ),
                         onPressed: () async {
-                          await Navigator.push(
+                          final changed = await Navigator.push<bool>(
                             context,
                             MaterialPageRoute(
                               builder: (context) => const SearchScreen(),
                             ),
                           );
-                          if (mounted) {
+                          if (mounted && changed == true) {
                             _refreshConversations();
                           }
                         },
@@ -245,13 +310,15 @@ class _ChatScreenState extends State<ChatScreen> {
                           backgroundColor: AppColor.buttonBack,
                         ),
                         onPressed: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) =>
-                                  const RoutingBottomnavigation(initialIndex: 1),
-                            ),
-                          );
+                          if (!RoutingBottomnavigation.switchTab(context, 1)) {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (context) =>
+                                    const RoutingBottomnavigation(initialIndex: 1),
+                              ),
+                            );
+                          }
                         },
                         icon: Icon(Icons.search, color: AppColor.blue),
                       ),
@@ -324,10 +391,12 @@ class _ChatScreenState extends State<ChatScreen> {
                                           formatChatListTime(conv.lastMessageAt);
 
                                       return Column(
+                                        key: ValueKey(conv.conversationId),
                                         children: [
                                           ListTile(
                                             onTap: () async {
-                                              await Navigator.push(
+                                              final changed =
+                                                  await Navigator.push<bool>(
                                                 context,
                                                 MaterialPageRoute(
                                                   builder: (context) =>
@@ -342,7 +411,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                                   ),
                                                 ),
                                               );
-                                              if (mounted) {
+                                              if (mounted && changed == true) {
                                                 _refreshConversations();
                                               }
                                             },

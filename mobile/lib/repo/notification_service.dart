@@ -36,6 +36,14 @@ class NotificationService {
           _plugin.resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin>();
       await androidPlugin?.requestNotificationsPermission();
+      final iosPlugin =
+          _plugin.resolvePlatformSpecificImplementation<
+              IOSFlutterLocalNotificationsPlugin>();
+      await iosPlugin?.requestPermissions(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
       _initialized = true;
     } catch (e) {
       debugPrint('Notification init warning: $e');
@@ -63,7 +71,15 @@ class NotificationService {
       priority: Priority.high,
       playSound: playSound,
     );
-    final details = NotificationDetails(android: androidDetails);
+    final darwinDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: playSound,
+    );
+    final details = NotificationDetails(
+      android: androidDetails,
+      iOS: darwinDetails,
+    );
 
     try {
       await _plugin.show(

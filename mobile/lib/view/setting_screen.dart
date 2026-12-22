@@ -33,7 +33,7 @@ class _SettingScreenState extends State<SettingScreen> {
 
   Future<void> _openAccountDialog() async {
     try {
-      final user = await authRepo.getCurrent(forceRefresh: true);
+      final user = await authRepo.getCurrent();
       if (!mounted) return;
       showDialog(
         context: context,
@@ -85,7 +85,7 @@ class _SettingScreenState extends State<SettingScreen> {
 
   Future<void> _openPrivacySheet() async {
     try {
-      var settings = await authRepo.getSettings(forceRefresh: true);
+      var settings = await authRepo.getSettings();
       if (!mounted) return;
 
       String lastSeen = settings.lastSeenVisibility;
@@ -217,8 +217,7 @@ class _SettingScreenState extends State<SettingScreen> {
 
   Future<void> _openNotificationsSheet() async {
     try {
-      final UserSettingsModel settings =
-          await authRepo.getSettings(forceRefresh: true);
+      final UserSettingsModel settings = await authRepo.getSettings();
       if (!mounted) return;
       bool notifEnabled = settings.notificationsEnabled;
       bool soundEnabled = settings.soundEnabled;
@@ -289,7 +288,7 @@ class _SettingScreenState extends State<SettingScreen> {
 
   Future<void> _openChatSettingsSheet() async {
     try {
-      final settings = await authRepo.getSettings(forceRefresh: true);
+      final settings = await authRepo.getSettings();
       if (!mounted) return;
       bool enterToSend = settings.enterToSend;
 
@@ -543,13 +542,16 @@ class _SettingScreenState extends State<SettingScreen> {
                           title: 'Edit Profile',
                           subtitle: 'Photo, name, username and bio',
                           onTap: () {
-                            Navigator.pushReplacement(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    const RoutingBottomnavigation(initialIndex: 2),
-                              ),
-                            );
+                            if (!RoutingBottomnavigation.switchTab(context, 2)) {
+                              Navigator.pushReplacement(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => const RoutingBottomnavigation(
+                                    initialIndex: 2,
+                                  ),
+                                ),
+                              );
+                            }
                           },
                         ),
                         SizedBox(height: 11),

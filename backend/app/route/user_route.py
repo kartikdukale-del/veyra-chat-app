@@ -1,5 +1,6 @@
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from ..core.database import get_db
 from ..core.security import get_current_user
@@ -138,10 +139,13 @@ def forgot_password_reset(
 
 @router.get("/")
 def get_users(
+    q: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
 ):
-    return get_all_users(current_user, db)
+    return get_all_users(current_user, db, q=q, limit=limit, offset=offset)
 
 
 @router.get("/me", response_model=UserResponse)
@@ -168,19 +172,28 @@ def update_my_profile(
     return updated_user
 
 
+def _persist_avatar_sync(
+    db: Session, current_user: UserModel, new_url: str
+) -> str | None:
+    old_url = current_user.avatar_url
+    current_user.avatar_url = new_url
+    db.commit()
+    db.refresh(current_user)
+    return old_url
+
+
 @router.post("/me/avatar", response_model=UserResponse)
 async def upload_my_avatar(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
 ):
-    old_url = current_user.avatar_url
     new_url = await save_avatar_file(current_user.id, file)
-    current_user.avatar_url = new_url
-    db.commit()
-    db.refresh(current_user)
+    old_url = await run_in_threadpool(
+        _persist_avatar_sync, db, current_user, new_url
+    )
     if old_url and old_url != new_url:
-        delete_avatar_file(old_url)
+        await run_in_threadpool(delete_avatar_file, old_url)
     return current_user
 
 
@@ -211,7 +224,9 @@ async def update_my_settings(
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
 ):
-    updated = update_user_settings(current_user, payload, db)
+    updated = await run_in_threadpool(
+        update_user_settings, current_user, payload, db
+    )
     await broadcast_presence_change(current_user.id)
     return updated
 
@@ -230,7 +245,9 @@ async def block_user_api(
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
 ):
-    ok, err = block_user(current_user, target_user_id, db)
+    ok, err = await run_in_threadpool(
+        block_user, current_user, target_user_id, db
+    )
     if not ok:
         code = (
             status.HTTP_404_NOT_FOUND
@@ -248,7 +265,7 @@ async def unblock_user_api(
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
 ):
-    unblock_user(current_user, target_user_id, db)
+    await run_in_threadpool(unblock_user, current_user, target_user_id, db)
     await broadcast_presence_change(current_user.id)
     return {"blocked": False, "user_id": target_user_id}
 

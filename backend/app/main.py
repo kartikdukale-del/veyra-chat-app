@@ -1,8 +1,10 @@
 from pathlib import Path
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from app.core.database import Base, engine, run_safe_migrations
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+from app.core.database import Base, engine, get_db, run_safe_migrations
 from app.model import (  # noqa: F401
     UserModel,
     CoversationModel,
@@ -52,5 +54,12 @@ def home():
 
 
 @app.get("/health")
-def health():
-    return {"status": "ok"}
+def health(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+        return {"status": "ok"}
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable",
+        ) from exc

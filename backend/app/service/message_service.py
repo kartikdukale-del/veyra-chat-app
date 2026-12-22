@@ -1,10 +1,11 @@
 from datetime import datetime, timedelta, timezone
+from sqlalchemy import exists, or_
 from sqlalchemy.orm import Session
 
 from ..model.conversation_member_model import ConversationMemberModel
 from ..model.message_deletion_model import MessageDeletionModel
 from ..model.message_model import MessageModel
-from .privacy_service import is_blocked_between
+from .privacy_service import get_blocked_sets
 
 DELETE_FOR_EVERYONE_HOURS = 48
 
@@ -26,19 +27,19 @@ def is_conversation_member(
 def _is_conversation_blocked(
     conversation_id: int, user_id: int, db: Session
 ) -> bool:
-    other_members = (
-        db.query(ConversationMemberModel.user_id)
+    other_ids = [
+        other_id
+        for (other_id,) in db.query(ConversationMemberModel.user_id)
         .filter(
             ConversationMemberModel.conversation_id == conversation_id,
             ConversationMemberModel.user_id != user_id,
         )
         .all()
-    )
-    for (other_id,) in other_members:
-        a_blocked_b, b_blocked_a = is_blocked_between(user_id, other_id, db)
-        if a_blocked_b or b_blocked_a:
-            return True
-    return False
+    ]
+    if not other_ids:
+        return False
+    blocked_by_me, blocked_me = get_blocked_sets(user_id, other_ids, db)
+    return bool(blocked_by_me or blocked_me)
 
 
 def serialize_message(message: MessageModel) -> dict:
@@ -66,19 +67,56 @@ def get_messages(
     current_user_id: int,
     db: Session,
     after_id: int | None = None,
+    before_id: int | None = None,
+    limit: int | None = None,
+    updated_since: datetime | None = None,
 ):
     if not is_conversation_member(conversation_id, current_user_id, db):
         return None
 
-    deleted_subq = db.query(MessageDeletionModel.message_id).filter(
-        MessageDeletionModel.user_id == current_user_id
+    not_deleted_for_me = ~exists().where(
+        (MessageDeletionModel.message_id == MessageModel.id)
+        & (MessageDeletionModel.user_id == current_user_id)
     )
     query = db.query(MessageModel).filter(
         MessageModel.conversation_id == conversation_id,
-        ~MessageModel.id.in_(deleted_subq),
+        not_deleted_for_me,
     )
+
+    # Delta sync path: return newly created messages OR edited/deleted messages since timestamp
+    if updated_since is not None:
+        delta_conditions = [
+            MessageModel.updated_at > updated_since,
+            MessageModel.deleted_at > updated_since,
+        ]
+        if after_id is not None:
+            delta_conditions.append(MessageModel.id > after_id)
+        else:
+            delta_conditions.append(MessageModel.created_at > updated_since)
+        query = query.filter(or_(*delta_conditions))
+        return query.order_by(
+            MessageModel.created_at.asc(), MessageModel.id.asc()
+        ).all()
+
     if after_id is not None:
         query = query.filter(MessageModel.id > after_id)
+        return query.order_by(
+            MessageModel.created_at.asc(), MessageModel.id.asc()
+        ).all()
+
+    if before_id is not None:
+        query = query.filter(MessageModel.id < before_id)
+
+    if limit is not None:
+        rows = (
+            query.order_by(
+                MessageModel.created_at.desc(), MessageModel.id.desc()
+            )
+            .limit(limit)
+            .all()
+        )
+        rows.reverse()
+        return rows
 
     return query.order_by(
         MessageModel.created_at.asc(), MessageModel.id.asc()
