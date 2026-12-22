@@ -43,7 +43,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         SnackBar(
           content: Text(
             res['message']?.toString() ??
-                "If this email is registered, a verification code has been sent.",
+                "Verification code sent to your email address.",
           ),
         ),
       );
@@ -53,7 +53,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           builder: (_) => OtpVerificationScreen(
             email: email,
             purpose: OtpPurpose.passwordReset,
-            initialExpirySeconds: (res['expires_in_seconds'] as int?) ?? 300,
+            initialExpirySeconds: (res['expires_in_seconds'] as int?) ?? 60,
             initialResendCooldownSeconds:
                 (res['resend_cooldown_seconds'] as int?) ?? 60,
           ),

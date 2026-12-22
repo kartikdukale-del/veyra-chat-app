@@ -54,7 +54,7 @@ class _CreateScreenState extends State<CreateScreen> {
             email: email,
             purpose: OtpPurpose.registration,
             initialExpirySeconds:
-                (response['expires_in_seconds'] as int?) ?? 300,
+                (response['expires_in_seconds'] as int?) ?? 60,
             initialResendCooldownSeconds:
                 (response['resend_cooldown_seconds'] as int?) ?? 60,
           ),

@@ -443,6 +443,22 @@ def request_password_reset_otp(
 ) -> dict:
     normalized_email = email.strip().lower()
 
+    user = (
+        db.query(UserModel)
+        .filter(UserModel.email == normalized_email)
+        .first()
+    )
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No account found with this email address.",
+        )
+    if not user.is_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Please verify your email address before resetting your password.",
+        )
+
     try:
         _check_and_record_rate_limit(
             PURPOSE_PASSWORD_RESET, normalized_email, ip_address, db
@@ -451,30 +467,23 @@ def request_password_reset_otp(
         # Always invalidate any previously active reset OTPs AND unused reset tokens
         _invalidate_password_reset_sessions(normalized_email, db)
 
-        user = (
-            db.query(UserModel)
-            .filter(UserModel.email == normalized_email)
-            .first()
+        otp = _generate_otp()
+        expires_at = datetime.now(timezone.utc) + timedelta(
+            seconds=OTP_EXPIRY_SECONDS
         )
 
-        if user is not None and user.is_verified:
-            otp = _generate_otp()
-            expires_at = datetime.now(timezone.utc) + timedelta(
-                minutes=OTP_EXPIRY_MINUTES
-            )
-
-            otp_record = EmailOtpModel(
-                email=normalized_email,
-                otp_hash=password_hash.hash(otp),
-                purpose=PURPOSE_PASSWORD_RESET,
-                expires_at=expires_at,
-                attempts=0,
-                is_used=False,
-                reset_token_used=True,
-            )
-            db.add(otp_record)
-            db.flush()
-            send_otp_email(normalized_email, otp, PURPOSE_PASSWORD_RESET)
+        otp_record = EmailOtpModel(
+            email=normalized_email,
+            otp_hash=password_hash.hash(otp),
+            purpose=PURPOSE_PASSWORD_RESET,
+            expires_at=expires_at,
+            attempts=0,
+            is_used=False,
+            reset_token_used=True,
+        )
+        db.add(otp_record)
+        db.flush()
+        send_otp_email(normalized_email, otp, PURPOSE_PASSWORD_RESET)
 
         db.commit()
     except EmailDeliveryError as exc:
@@ -491,7 +500,7 @@ def request_password_reset_otp(
         raise
 
     return {
-        "message": "If this email is registered and verified, a verification code has been sent.",
+        "message": "Verification code sent to your email address.",
         "expires_in_seconds": OTP_EXPIRY_SECONDS,
         "resend_cooldown_seconds": RESEND_COOLDOWN_SECONDS,
     }

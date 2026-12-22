@@ -145,7 +145,7 @@ class MessageBubble extends StatelessWidget {
                   ),
                 ),
               ],
-            ),
+            ), 
         ],
       ),
     );

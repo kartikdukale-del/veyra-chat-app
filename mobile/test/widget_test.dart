@@ -1,30 +1,112 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
+import 'package:app/view/create_screen.dart';
+import 'package:app/view/forgot_password_screen.dart';
+import 'package:app/view/login_screen.dart';
+import 'package:app/view/reset_password_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:app/main.dart';
-
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const VeryaApp());
+  testWidgets('Login password hidden by default and toggles without clearing text',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(const MaterialApp(home: LoginScreen()));
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    final passwordField = find.widgetWithText(TextFormField, 'Enter your password');
+    expect(passwordField, findsOneWidget);
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
+    EditableText editable() => tester.widget<EditableText>(
+          find.descendant(of: passwordField, matching: find.byType(EditableText)),
+        );
+
+    await tester.enterText(passwordField, 'Secret123');
     await tester.pump();
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    expect(editable().obscureText, isTrue);
+    expect(editable().controller.text, 'Secret123');
+    expect(find.byIcon(Icons.visibility_off_outlined), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.visibility_off_outlined));
+    await tester.pump();
+
+    expect(editable().obscureText, isFalse);
+    expect(editable().controller.text, 'Secret123');
+    expect(find.byIcon(Icons.visibility_outlined), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.visibility_outlined));
+    await tester.pump();
+
+    expect(editable().obscureText, isTrue);
+    expect(editable().controller.text, 'Secret123');
+  });
+
+  testWidgets('Registration password toggles visibility cleanly',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(const MaterialApp(home: CreateScreen()));
+
+    final passwordField = find.widgetWithText(TextFormField, 'Create a password');
+    expect(passwordField, findsOneWidget);
+
+    await tester.enterText(passwordField, 'RegPass99');
+    await tester.pump();
+
+    EditableText editable() => tester.widget<EditableText>(
+          find.descendant(of: passwordField, matching: find.byType(EditableText)),
+        );
+
+    expect(editable().obscureText, isTrue);
+    await tester.tap(find.byIcon(Icons.visibility_off_outlined));
+    await tester.pump();
+    expect(editable().obscureText, isFalse);
+    expect(editable().controller.text, 'RegPass99');
+  });
+
+  testWidgets('Reset password & confirm password toggle independently',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: ResetPasswordScreen(
+          email: 'user@example.com',
+          resetToken: 'token1234567890123456',
+        ),
+      ),
+    );
+
+    final newPwdField = find.widgetWithText(TextFormField, 'Enter new password');
+    final confirmPwdField = find.widgetWithText(TextFormField, 'Confirm new password');
+
+    await tester.enterText(newPwdField, 'NewPass123');
+    await tester.enterText(confirmPwdField, 'NewPass123');
+    await tester.pump();
+
+    EditableText newEditable() => tester.widget<EditableText>(
+          find.descendant(of: newPwdField, matching: find.byType(EditableText)),
+        );
+    EditableText confirmEditable() => tester.widget<EditableText>(
+          find.descendant(of: confirmPwdField, matching: find.byType(EditableText)),
+        );
+
+    expect(newEditable().obscureText, isTrue);
+    expect(confirmEditable().obscureText, isTrue);
+
+    final toggles = find.byIcon(Icons.visibility_off_outlined);
+    expect(toggles, findsNWidgets(2));
+
+    await tester.tap(toggles.first);
+    await tester.pump();
+
+    expect(newEditable().obscureText, isFalse);
+    expect(confirmEditable().obscureText, isTrue);
+    expect(newEditable().controller.text, 'NewPass123');
+    expect(confirmEditable().controller.text, 'NewPass123');
+  });
+
+  testWidgets('Forgot password rejects invalid email format client-side',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(const MaterialApp(home: ForgotPasswordScreen()));
+
+    await tester.enterText(find.byType(TextFormField), 'not-an-email');
+    await tester.tap(find.text('Send OTP'));
+    await tester.pump();
+
+    expect(find.text('Enter a Valid Email'), findsOneWidget);
   });
 }
