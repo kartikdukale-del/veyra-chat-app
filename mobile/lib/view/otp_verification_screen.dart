@@ -232,7 +232,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                 Text("Verify Your Email", style: TextStyle(fontSize: 30)),
                 SizedBox(height: 6),
                 Text(
-                  "We have sent a verification code to your email address.",
+                  "If this email address is valid, enter the 6-digit verification code dispatched to:",
                   style: TextStyle(color: AppColor.grey, fontSize: 13),
                 ),
                 SizedBox(height: 4),

@@ -1,6 +1,7 @@
 import 'package:app/const/custom_color.dart';
 import 'package:app/const/custom_fontweight.dart';
 import 'package:app/const/custom_string.dart';
+import 'package:app/const/email_validator.dart';
 import 'package:app/const/responsive_layout.dart';
 import 'package:app/const/user_avatar.dart';
 import 'package:app/model/usser_model.dart';
@@ -220,14 +221,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     controller: editEmail,
                     keyboardType: TextInputType.emailAddress,
                     decoration: const InputDecoration(labelText: 'Email'),
-                    validator: (v) {
-                      final trimmed = v?.trim() ?? '';
-                      if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-                          .hasMatch(trimmed)) {
-                        return 'Enter a valid email';
-                      }
-                      return null;
-                    },
+                    validator: EmailValidationHelper.validateRegistrationEmail,
                   ),
                   TextFormField(
                     controller: editAbout,
@@ -249,7 +243,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 if (!formKey.currentState!.validate()) return;
                 final newName = editName.text.trim();
                 final newUsername = editUsername.text.trim();
-                final newEmail = editEmail.text.trim();
+                final newEmail =
+                    EmailValidationHelper.normalize(editEmail.text);
                 final newAbout = editAbout.text.trim();
                 Navigator.pop(dialogContext);
 

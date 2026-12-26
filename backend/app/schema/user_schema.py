@@ -1,10 +1,19 @@
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+
+def _normalize_email_field(v: object) -> object:
+    return v.strip().lower() if isinstance(v, str) else v
 
 
 class UserCreate(BaseModel):
     full_name: str = Field(min_length=2, max_length=100)
     email: EmailStr
     password: str = Field(min_length=6, max_length=72)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _clean_email(cls, v: object) -> object:
+        return _normalize_email_field(v)
 
 
 class UserUpdate(BaseModel):
@@ -14,6 +23,11 @@ class UserUpdate(BaseModel):
     )
     email: EmailStr | None = None
     about: str | None = Field(default=None, max_length=255)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _clean_email(cls, v: object) -> object:
+        return _normalize_email_field(v)
 
 
 class UserResponse(BaseModel):
@@ -58,13 +72,28 @@ class DeviceTokenRequest(BaseModel):
 class EmailRequest(BaseModel):
     email: EmailStr
 
+    @field_validator("email", mode="before")
+    @classmethod
+    def _clean_email(cls, v: object) -> object:
+        return _normalize_email_field(v)
+
 
 class OtpVerifyRequest(BaseModel):
     email: EmailStr
     otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _clean_email(cls, v: object) -> object:
+        return _normalize_email_field(v)
 
 
 class ResetPasswordRequest(BaseModel):
     email: EmailStr
     reset_token: str = Field(min_length=16, max_length=255)
     new_password: str = Field(min_length=6, max_length=72)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _clean_email(cls, v: object) -> object:
+        return _normalize_email_field(v)

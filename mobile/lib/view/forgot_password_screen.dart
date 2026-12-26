@@ -2,6 +2,7 @@ import 'package:app/const/custom_color.dart';
 import 'package:app/const/custom_fontweight.dart';
 import 'package:app/const/custom_input.dart';
 import 'package:app/const/custom_string.dart';
+import 'package:app/const/email_validator.dart';
 import 'package:app/const/responsive_layout.dart';
 import 'package:app/repo/auth_repo.dart';
 import 'package:app/view/otp_verification_screen.dart';
@@ -36,7 +37,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     });
 
     try {
-      final email = emailController.text.trim();
+      final email = EmailValidationHelper.normalize(emailController.text);
       final res = await authRepo.requestForgotPasswordOtp(email: email);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -134,17 +135,12 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                         prefixicon: Icons.mail_outline_rounded,
                         obscureText: false,
                         keyboardType: TextInputType.emailAddress,
-                        validator: (value) {
-                          final trimmed = value?.trim() ?? '';
-                          if (trimmed.isEmpty) {
-                            return "Email is Required";
-                          }
-                          if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-                              .hasMatch(trimmed)) {
-                            return "Enter a Valid Email";
-                          }
-                          return null;
-                        },
+                        validator: (value) =>
+                            EmailValidationHelper.validateFormat(
+                          value,
+                          emptyMessage: "Email is Required",
+                          invalidMessage: "Enter a Valid Email",
+                        ),
                       ),
                       SizedBox(height: 24),
                       ElevatedButton(

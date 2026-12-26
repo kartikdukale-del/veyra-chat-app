@@ -2,6 +2,7 @@ import 'package:app/const/custom_color.dart';
 import 'package:app/const/custom_fontweight.dart';
 import 'package:app/const/custom_input.dart';
 import 'package:app/const/custom_string.dart';
+import 'package:app/const/email_validator.dart';
 import 'package:app/const/responsive_layout.dart';
 import 'package:app/repo/auth_repo.dart';
 import 'package:app/utiles/routing_bottomNavigation.dart';
@@ -79,19 +80,14 @@ class _LoginScreenState extends State<LoginScreen> {
                     SizedBox(height: 8),
                     CustomInput(
                       controller: emailController,
+                      keyboardType: TextInputType.emailAddress,
                       prefixicon: Icons.mail_outline_rounded,
                       obscureText: false,
-                      validator: (value) {
-                        final trimmed = value?.trim() ?? '';
-                        if (trimmed.isEmpty) {
-                          return "Email is Required";
-                        }
-                        if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-                            .hasMatch(trimmed)) {
-                          return "Enter a Valid Email";
-                        }
-                        return null;
-                      },
+                      validator: (value) => EmailValidationHelper.validateFormat(
+                        value,
+                        emptyMessage: "Email is Required",
+                        invalidMessage: "Enter a Valid Email",
+                      ),
                     ),
                     SizedBox(height: 15),
                     Text(
@@ -157,7 +153,9 @@ class _LoginScreenState extends State<LoginScreen> {
                               });
                               try {
                                 final result = await authrepo.login(
-                                  email: emailController.text.trim(),
+                                  email: EmailValidationHelper.normalize(
+                                    emailController.text,
+                                  ),
                                   password: passwordController.text,
                                 );
                                 final token = result['access_token'];

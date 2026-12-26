@@ -1,13 +1,22 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import logging
 import secrets
+
+logger = logging.getLogger(__name__)
 
 from fastapi import HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from ..core.email_service import EmailDeliveryError, send_otp_email
+from ..core.email_service import (
+    EmailDeliveryError,
+    EmailValidationError,
+    normalize_email,
+    send_otp_email,
+    validate_email_deliverability,
+)
 from ..core.security import SECRET_KEY, create_access_token
 from ..model.email_otp_model import EmailOtpModel
 from ..model.otp_rate_limit_model import OtpRateLimitModel
@@ -254,10 +263,34 @@ def _validate_otp_record(
     return record
 
 
+def _validate_registration_email(raw_email: str) -> tuple[str, bool]:
+    """Validate format, domain typos, disposable list, DNS/MX, and optional API verifier."""
+    try:
+        return validate_email_deliverability(raw_email, check_mx=True)
+    except EmailValidationError as exc:
+        headers = (
+            {"X-Suggested-Email": exc.suggested_email}
+            if exc.suggested_email
+            else None
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=exc.detail,
+            headers=headers,
+        ) from exc
+    except EmailDeliveryError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+
+
 def request_registration_otp(
     user: UserCreate, db: Session, ip_address: str | None = None
 ) -> dict:
-    normalized_email = user.email.strip().lower()
+    normalized_email, mailbox_verified = _validate_registration_email(
+        user.email
+    )
     existing_user = (
         db.query(UserModel)
         .filter(UserModel.email == normalized_email)
@@ -297,8 +330,8 @@ def request_registration_otp(
     except EmailDeliveryError as exc:
         db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
+            status_code=exc.status_code,
+            detail=exc.detail,
         ) from exc
     except HTTPException:
         db.rollback()
@@ -308,17 +341,22 @@ def request_registration_otp(
         raise
 
     return {
-        "message": "Verification code sent to your email address.",
+        "message": (
+            f"Verification request accepted for {normalized_email}. "
+            "Check your inbox and enter the 6-digit code if this email address can receive mail."
+        ),
         "email": normalized_email,
         "expires_in_seconds": OTP_EXPIRY_SECONDS,
         "resend_cooldown_seconds": RESEND_COOLDOWN_SECONDS,
+        "smtp_accepted": True,
+        "mailbox_verified": mailbox_verified,
     }
 
 
 def resend_registration_otp(
     email: str, db: Session, ip_address: str | None = None
 ) -> dict:
-    normalized_email = email.strip().lower()
+    normalized_email, mailbox_verified = _validate_registration_email(email)
     existing_user = (
         db.query(UserModel)
         .filter(UserModel.email == normalized_email)
@@ -375,8 +413,8 @@ def resend_registration_otp(
     except EmailDeliveryError as exc:
         db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
+            status_code=exc.status_code,
+            detail=exc.detail,
         ) from exc
     except HTTPException:
         db.rollback()
@@ -386,10 +424,15 @@ def resend_registration_otp(
         raise
 
     return {
-        "message": "A new verification code has been sent to your email.",
+        "message": (
+            f"New verification request accepted for {normalized_email}. "
+            "Check your inbox if this email address can receive mail."
+        ),
         "email": normalized_email,
         "expires_in_seconds": OTP_EXPIRY_SECONDS,
         "resend_cooldown_seconds": RESEND_COOLDOWN_SECONDS,
+        "smtp_accepted": True,
+        "mailbox_verified": mailbox_verified,
     }
 
 
@@ -509,8 +552,8 @@ def request_password_reset_otp(
     except EmailDeliveryError as exc:
         db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
+            status_code=exc.status_code,
+            detail=exc.detail,
         ) from exc
     except HTTPException:
         db.rollback()
@@ -520,9 +563,71 @@ def request_password_reset_otp(
         raise
 
     return {
-        "message": "Verification code sent to your email address.",
+        "message": (
+            f"Verification code queued for {normalized_email}. "
+            "Check your inbox if this address can receive mail."
+        ),
         "expires_in_seconds": OTP_EXPIRY_SECONDS,
         "resend_cooldown_seconds": RESEND_COOLDOWN_SECONDS,
+    }
+
+
+HARD_BOUNCE_EVENTS = frozenset(
+    {"hard_bounce", "hardbounce", "invalid_email", "invalidemail", "blocked", "error"}
+)
+
+
+def handle_brevo_bounce_events(events: list[dict], db: Session) -> dict:
+    """Process Brevo bounce webhooks by invalidating pending OTPs for hard-bounced emails."""
+    invalidated_emails: list[str] = []
+    for item in events:
+        if not isinstance(item, dict):
+            continue
+        event_name = str(item.get("event") or "").strip().lower()
+        raw_email = item.get("email")
+        if not raw_email or not isinstance(raw_email, str):
+            continue
+        normalized_email = normalize_email(raw_email)
+
+        if event_name in HARD_BOUNCE_EVENTS:
+            _acquire_xact_locks(
+                db, [f"otp:{PURPOSE_REGISTRATION}:{normalized_email}"]
+            )
+            updated = (
+                db.query(EmailOtpModel)
+                .filter(
+                    EmailOtpModel.email == normalized_email,
+                    EmailOtpModel.purpose == PURPOSE_REGISTRATION,
+                    (
+                        EmailOtpModel.is_used.is_(False)
+                        | EmailOtpModel.pending_password_hash.isnot(None)
+                    ),
+                )
+                .update(
+                    {
+                        "is_used": True,
+                        "pending_full_name": None,
+                        "pending_password_hash": None,
+                    },
+                    synchronize_session=False,
+                )
+            )
+            _invalidate_password_reset_sessions(normalized_email, db)
+            logger.warning(
+                "Invalidated active OTP sessions due to Brevo bounce event=%s",
+                event_name,
+            )
+            if updated:
+                invalidated_emails.append(normalized_email)
+        elif event_name in {"soft_bounce", "softbounce", "deferred"}:
+            logger.warning(
+                "Received transient Brevo delivery event=%s", event_name
+            )
+
+    db.commit()
+    return {
+        "processed": len(events),
+        "invalidated_count": len(invalidated_emails),
     }
 
 

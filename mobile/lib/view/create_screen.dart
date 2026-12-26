@@ -2,6 +2,7 @@ import 'package:app/const/custom_color.dart';
 import 'package:app/const/custom_fontweight.dart';
 import 'package:app/const/custom_input.dart';
 import 'package:app/const/custom_string.dart';
+import 'package:app/const/email_validator.dart';
 import 'package:app/const/responsive_layout.dart';
 import 'package:app/repo/auth_repo.dart';
 import 'package:app/view/login_screen.dart';
@@ -23,16 +24,43 @@ class _CreateScreenState extends State<CreateScreen> {
   final AuthRepo authRepo = AuthRepo();
   bool isLoading = false;
   
+  void _showTypoSnackBar(String message, String suggestedEmail) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        action: SnackBarAction(
+          label: 'Fix',
+          onPressed: () {
+            emailController.text = suggestedEmail;
+            emailController.selection = TextSelection.collapsed(
+              offset: suggestedEmail.length,
+            );
+            _formKey.currentState?.validate();
+          },
+        ),
+      ),
+    );
+  }
+
   Future<void> signup() async {
     if (isLoading) return;
     if (!_formKey.currentState!.validate()) {
+      final suggested = EmailValidationHelper.suggestCorrection(
+        emailController.text,
+      );
+      if (suggested != null) {
+        _showTypoSnackBar(
+          'Did you mean $suggested?',
+          suggested,
+        );
+      }
       return;
     }
     setState(() {
       isLoading = true;
     });
     try {
-      final email = emailController.text.trim();
+      final email = EmailValidationHelper.normalize(emailController.text);
       final response = await authRepo.requestRegistrationOtp(
         fullName: nameController.text.trim(),
         email: email,
@@ -43,7 +71,7 @@ class _CreateScreenState extends State<CreateScreen> {
         SnackBar(
           content: Text(
             response['message']?.toString() ??
-                "Verification code sent to your email",
+                "Verification code queued for your email",
           ),
         ),
       );
@@ -66,9 +94,14 @@ class _CreateScreenState extends State<CreateScreen> {
         e,
         fallback: "Signup failed",
       );
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+      final suggested = authRepo.extractSuggestedEmail(e);
+      if (suggested != null) {
+        _showTypoSnackBar(message, suggested);
+      } else {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
+      }
     } finally {
       if(mounted) {
         setState(() {
@@ -160,20 +193,11 @@ class _CreateScreenState extends State<CreateScreen> {
                     SizedBox(height: 8),
                     CustomInput(
                       controller: emailController,
-
+                      keyboardType: TextInputType.emailAddress,
                       prefixicon: Icons.mail_outline_rounded,
                       obscureText: false,
-                      validator: (value) {
-                        final trimmed = value?.trim() ?? '';
-                        if (trimmed.isEmpty) {
-                          return "Email is required";
-                        }
-                        if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-                            .hasMatch(trimmed)) {
-                          return "Enter a valid email";
-                        }
-                        return null;
-                      },
+                      validator:
+                          EmailValidationHelper.validateRegistrationEmail,
                     ),
                     SizedBox(height: 15),
                     Text(

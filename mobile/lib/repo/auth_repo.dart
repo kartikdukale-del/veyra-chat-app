@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:app/const/email_validator.dart';
 import 'package:app/model/conversation_model.dart';
 import 'package:app/model/privacy_settings_model.dart';
 import 'package:app/model/usser_model.dart';
@@ -303,9 +304,10 @@ class AuthRepo {
     required String email,
     required String password,
   }) async {
+    final normalizedEmail = EmailValidationHelper.normalize(email);
     final response = await dio.post(
       "/users/login",
-      data: {'email': email, 'password': password},
+      data: {'email': normalizedEmail, 'password': password},
     );
     final token = response.data['access_token'];
     await storage.write(key: 'access_token', value: token);
@@ -330,11 +332,12 @@ class AuthRepo {
     required String email,
     required String password,
   }) async {
+    final normalizedEmail = EmailValidationHelper.normalize(email);
     final response = await dio.post(
       "/users/register/request-otp",
       data: {
-        "full_name": fullName,
-        "email": email,
+        "full_name": fullName.trim(),
+        "email": normalizedEmail,
         "password": password,
       },
     );
@@ -345,9 +348,10 @@ class AuthRepo {
     required String email,
     required String otp,
   }) async {
+    final normalizedEmail = EmailValidationHelper.normalize(email);
     final response = await dio.post(
       "/users/register/verify-otp",
-      data: {"email": email, "otp": otp},
+      data: {"email": normalizedEmail, "otp": otp.trim()},
     );
     final data = Map<String, dynamic>.from(response.data);
     final token = data['access_token'];
@@ -361,9 +365,10 @@ class AuthRepo {
   Future<Map<String, dynamic>> resendRegistrationOtp({
     required String email,
   }) async {
+    final normalizedEmail = EmailValidationHelper.normalize(email);
     final response = await dio.post(
       "/users/register/resend-otp",
-      data: {"email": email},
+      data: {"email": normalizedEmail},
     );
     return Map<String, dynamic>.from(response.data);
   }
@@ -371,9 +376,10 @@ class AuthRepo {
   Future<Map<String, dynamic>> requestForgotPasswordOtp({
     required String email,
   }) async {
+    final normalizedEmail = EmailValidationHelper.normalize(email);
     final response = await dio.post(
       "/users/forgot-password/request-otp",
-      data: {"email": email},
+      data: {"email": normalizedEmail},
     );
     return Map<String, dynamic>.from(response.data);
   }
@@ -382,9 +388,10 @@ class AuthRepo {
     required String email,
     required String otp,
   }) async {
+    final normalizedEmail = EmailValidationHelper.normalize(email);
     final response = await dio.post(
       "/users/forgot-password/verify-otp",
-      data: {"email": email, "otp": otp},
+      data: {"email": normalizedEmail, "otp": otp.trim()},
     );
     return Map<String, dynamic>.from(response.data);
   }
@@ -392,9 +399,10 @@ class AuthRepo {
   Future<Map<String, dynamic>> resendForgotPasswordOtp({
     required String email,
   }) async {
+    final normalizedEmail = EmailValidationHelper.normalize(email);
     final response = await dio.post(
       "/users/forgot-password/resend-otp",
-      data: {"email": email},
+      data: {"email": normalizedEmail},
     );
     return Map<String, dynamic>.from(response.data);
   }
@@ -404,15 +412,24 @@ class AuthRepo {
     required String resetToken,
     required String newPassword,
   }) async {
+    final normalizedEmail = EmailValidationHelper.normalize(email);
     final response = await dio.post(
       "/users/forgot-password/reset",
       data: {
-        "email": email,
+        "email": normalizedEmail,
         "reset_token": resetToken,
         "new_password": newPassword,
       },
     );
     return Map<String, dynamic>.from(response.data);
+  }
+
+  String? extractSuggestedEmail(DioException error) {
+    final headerVal = error.response?.headers.value('x-suggested-email');
+    if (headerVal != null && headerVal.trim().isNotEmpty) {
+      return EmailValidationHelper.normalize(headerVal);
+    }
+    return null;
   }
 
   String extractErrorMessage(
@@ -459,7 +476,7 @@ class AuthRepo {
     if (username != null && username.trim().isNotEmpty) {
       payload['username'] = username.trim().toLowerCase();
     }
-    if (email != null) payload['email'] = email;
+    if (email != null) payload['email'] = EmailValidationHelper.normalize(email);
     if (about != null) payload['about'] = about;
 
     final response = await dio.patch("/users/me", data: payload);

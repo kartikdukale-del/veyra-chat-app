@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+import hmac
+import os
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, UploadFile, status
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -19,6 +21,7 @@ from ..schema.user_schema import (
     UserUpdate,
 )
 from ..service.otp_service import (
+    handle_brevo_bounce_events,
     request_password_reset_otp,
     request_registration_otp,
     resend_registration_otp,
@@ -81,6 +84,27 @@ def register_resend_otp(
 @router.post("/signup", status_code=status.HTTP_200_OK)
 def signup(user: UserCreate, request: Request, db: Session = Depends(get_db)):
     return request_registration_otp(user, db, ip_address=_get_client_ip(request))
+
+
+@router.post("/webhooks/brevo", status_code=status.HTTP_200_OK)
+def brevo_bounce_webhook(
+    request: Request,
+    payload: dict | list[dict] = Body(...),
+    secret: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    expected_secret = os.getenv("BREVO_WEBHOOK_SECRET", "").strip()
+    if expected_secret:
+        provided = (
+            request.headers.get("x-brevo-webhook-secret") or secret or ""
+        ).strip()
+        if not hmac.compare_digest(provided, expected_secret):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invalid webhook secret",
+            )
+    events = payload if isinstance(payload, list) else [payload]
+    return handle_brevo_bounce_events(events, db)
 
 
 @router.post("/login")
