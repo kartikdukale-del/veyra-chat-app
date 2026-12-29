@@ -20,10 +20,7 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen> {
   final AuthRepo _authRepo = AuthRepo();
   final ImagePicker _picker = ImagePicker();
-  final nameController = TextEditingController();
-  final usernameController = TextEditingController();
-  final emailController = TextEditingController();
-  final aboutController = TextEditingController();
+  UserModel? _currentUser;
   late Future<UserModel> userFuture;
   bool _isUploadingPhoto = false;
 
@@ -35,20 +32,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<UserModel> loadUser({bool forceRefresh = false}) async {
     final user = await _authRepo.getCurrent(forceRefresh: forceRefresh);
-    nameController.text = user.fullName;
-    usernameController.text = user.username ?? '';
-    emailController.text = user.email;
-    aboutController.text = user.about;
+    if (mounted) {
+      _currentUser = user;
+    }
     return user;
-  }
-
-  @override
-  void dispose() {
-    nameController.dispose();
-    usernameController.dispose();
-    emailController.dispose();
-    aboutController.dispose();
-    super.dispose();
   }
 
   Future<void> _pickAndUploadPhoto(ImageSource source) async {
@@ -66,6 +53,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final updated = await _authRepo.uploadAvatar(picked);
       if (!mounted) return;
       setState(() {
+        _currentUser = updated;
         userFuture = Future.value(updated);
       });
       ScaffoldMessenger.of(context).showSnackBar(
@@ -105,6 +93,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final updated = await _authRepo.removeAvatar();
       if (!mounted) return;
       setState(() {
+        _currentUser = updated;
         userFuture = Future.value(updated);
       });
       ScaffoldMessenger.of(context).showSnackBar(
@@ -172,130 +161,46 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  void showEditDialog() {
-    final editName = TextEditingController(text: nameController.text);
-    final editUsername = TextEditingController(text: usernameController.text);
-    final editEmail = TextEditingController(text: emailController.text);
-    final editAbout = TextEditingController(text: aboutController.text);
-    final formKey = GlobalKey<FormState>();
-
-    showDialog(
+  Future<void> showEditDialog(UserModel currentUser) async {
+    final result = await showDialog<_ProfileEditResult>(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          backgroundColor: AppColor.white,
-          title: const Text('Edit Profile'),
-          content: SingleChildScrollView(
-            child: Form(
-              key: formKey,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextFormField(
-                    controller: editName,
-                    decoration: const InputDecoration(labelText: 'Name'),
-                    validator: (v) {
-                      if (v == null || v.trim().length < 2) {
-                        return 'Name must be at least 2 characters';
-                      }
-                      return null;
-                    },
-                  ),
-                  TextFormField(
-                    controller: editUsername,
-                    decoration: const InputDecoration(
-                      labelText: 'Username',
-                      hintText: 'e.g. alex_morgan',
-                    ),
-                    validator: (v) {
-                      final trimmed = v?.trim() ?? '';
-                      if (trimmed.isEmpty) return null;
-                      if (trimmed.length < 3 ||
-                          !RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(trimmed)) {
-                        return '3-30 chars: letters, numbers, or _';
-                      }
-                      return null;
-                    },
-                  ),
-                  TextFormField(
-                    controller: editEmail,
-                    keyboardType: TextInputType.emailAddress,
-                    decoration: const InputDecoration(labelText: 'Email'),
-                    validator: EmailValidationHelper.validateRegistrationEmail,
-                  ),
-                  TextFormField(
-                    controller: editAbout,
-                    decoration: const InputDecoration(labelText: 'About'),
-                  ),
-                ],
-              ),
+      builder: (_) => _EditProfileDialog(user: currentUser),
+    );
+    if (result == null || !mounted) return;
+
+    try {
+      final updated = await _authRepo.updateProfile(
+        fullName: result.fullName,
+        username: result.username.isNotEmpty ? result.username : null,
+        email: result.email,
+        about: result.about,
+      );
+      if (!mounted) return;
+      setState(() {
+        _currentUser = updated;
+        userFuture = Future.value(updated);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Profile updated')),
+      );
+    } on DioException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _authRepo.extractErrorMessage(
+              e,
+              fallback: 'Failed to update profile',
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(dialogContext);
-              },
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                if (!formKey.currentState!.validate()) return;
-                final newName = editName.text.trim();
-                final newUsername = editUsername.text.trim();
-                final newEmail =
-                    EmailValidationHelper.normalize(editEmail.text);
-                final newAbout = editAbout.text.trim();
-                Navigator.pop(dialogContext);
-
-                try {
-                  final updated = await _authRepo.updateProfile(
-                    fullName: newName,
-                    username: newUsername.isNotEmpty ? newUsername : null,
-                    email: newEmail,
-                    about: newAbout,
-                  );
-                  if (!mounted) return;
-                  setState(() {
-                    nameController.text = updated.fullName;
-                    usernameController.text = updated.username ?? '';
-                    emailController.text = updated.email;
-                    aboutController.text = updated.about;
-                    userFuture = Future.value(updated);
-                  });
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Profile updated')),
-                  );
-                } on DioException catch (e) {
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        _authRepo.extractErrorMessage(
-                          e,
-                          fallback: 'Failed to update profile',
-                        ),
-                      ),
-                    ),
-                  );
-                } catch (_) {
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Failed to update profile')),
-                  );
-                }
-              },
-              child: const Text('Save'),
-            ),
-          ],
-        );
-      },
-    ).then((_) {
-      editName.dispose();
-      editUsername.dispose();
-      editEmail.dispose();
-      editAbout.dispose();
-    });
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Failed to update profile')),
+      );
+    }
   }
 
   Widget _buildInfoRow({
@@ -344,26 +249,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
       backgroundColor: AppColor.white,
       body: FutureBuilder<UserModel>(
         future: userFuture,
+        initialData: _currentUser,
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          if (snapshot.hasError) {
-            return Center(
-              child: TextButton(
-                onPressed: () {
-                  setState(() {
-                    userFuture = loadUser(forceRefresh: true);
-                  });
-                },
-                child: const Text("Unable to load profile. Tap to retry"),
-              ),
-            );
-          }
-          if (!snapshot.hasData) {
+          final user = _currentUser ?? snapshot.data;
+          if (user == null) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError) {
+              return Center(
+                child: TextButton(
+                  onPressed: () {
+                    setState(() {
+                      _currentUser = null;
+                      userFuture = loadUser(forceRefresh: true);
+                    });
+                  },
+                  child: const Text("Unable to load profile. Tap to retry"),
+                ),
+              );
+            }
             return const Center(child: Text("No user Data found"));
           }
-          final user = snapshot.data!;
 
           return SafeArea(
             child: SingleChildScrollView(
@@ -471,7 +378,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   vertical: 10,
                                 ),
                               ),
-                              onPressed: showEditDialog,
+                              onPressed: () => showEditDialog(user),
                               child: Text(
                                 AppString.edit,
                                 style: TextStyle(
@@ -535,6 +442,131 @@ class _ProfileScreenState extends State<ProfileScreen> {
           );
         },
       ),
+    );
+  }
+}
+
+class _ProfileEditResult {
+  final String fullName;
+  final String username;
+  final String email;
+  final String about;
+
+  const _ProfileEditResult({
+    required this.fullName,
+    required this.username,
+    required this.email,
+    required this.about,
+  });
+}
+
+class _EditProfileDialog extends StatefulWidget {
+  final UserModel user;
+
+  const _EditProfileDialog({required this.user});
+
+  @override
+  State<_EditProfileDialog> createState() => _EditProfileDialogState();
+}
+
+class _EditProfileDialogState extends State<_EditProfileDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nameController;
+  late final TextEditingController _usernameController;
+  late final TextEditingController _emailController;
+  late final TextEditingController _aboutController;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.user.fullName);
+    _usernameController =
+        TextEditingController(text: widget.user.username ?? '');
+    _emailController = TextEditingController(text: widget.user.email);
+    _aboutController = TextEditingController(text: widget.user.about);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _usernameController.dispose();
+    _emailController.dispose();
+    _aboutController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColor.white,
+      title: const Text('Edit Profile'),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(
+                controller: _nameController,
+                decoration: const InputDecoration(labelText: 'Name'),
+                validator: (v) {
+                  if (v == null || v.trim().length < 2) {
+                    return 'Name must be at least 2 characters';
+                  }
+                  return null;
+                },
+              ),
+              TextFormField(
+                controller: _usernameController,
+                decoration: const InputDecoration(
+                  labelText: 'Username',
+                  hintText: 'e.g. alex_morgan',
+                ),
+                validator: (v) {
+                  final trimmed = v?.trim() ?? '';
+                  if (trimmed.isEmpty) return null;
+                  if (trimmed.length < 3 ||
+                      !RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(trimmed)) {
+                    return '3-30 chars: letters, numbers, or _';
+                  }
+                  return null;
+                },
+              ),
+              TextFormField(
+                controller: _emailController,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(labelText: 'Email'),
+                validator: EmailValidationHelper.validateRegistrationEmail,
+              ),
+              TextFormField(
+                controller: _aboutController,
+                decoration: const InputDecoration(labelText: 'About'),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: () {
+            if (!_formKey.currentState!.validate()) return;
+            Navigator.pop(
+              context,
+              _ProfileEditResult(
+                fullName: _nameController.text.trim(),
+                username: _usernameController.text.trim(),
+                email: EmailValidationHelper.normalize(_emailController.text),
+                about: _aboutController.text.trim(),
+              ),
+            );
+          },
+          child: const Text('Save'),
+        ),
+      ],
     );
   }
 }
