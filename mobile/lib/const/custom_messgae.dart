@@ -59,7 +59,7 @@ class MessageBubble extends StatelessWidget {
           if (message.isMe && canAct)
             PopupMenuButton<String>(
               color: AppColor.white,
-              icon: const Icon(Icons.more_horiz, size: 18),   
+              icon: const Icon(Icons.more_horiz, size: 18),           
               onSelected: (value) {
                 if (value == 'edit') {
                   onEdit?.call();
